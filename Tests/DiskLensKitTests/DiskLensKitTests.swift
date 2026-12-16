@@ -1,0 +1,430 @@
+import XCTest
+import CoreGraphics
+@testable import DiskLensKit
+
+final class DiskLensKitTests: XCTestCase {
+
+    // MARK: - Helpers
+
+    private func scanSync(_ path: String,
+                          options: ScanOptions = ScanOptions(),
+                          timeout: TimeInterval = 30) throws -> ScanResult {
+        let expectation = expectation(description: "scan \(path)")
+        var outcome: Result<ScanResult, Error>?
+        let task = DiskScanTask.start(rootPath: path, displayName: URL(fileURLWithPath: path).lastPathComponent, options: options, progress: { _ in }) { result in
+            outcome = result.mapError { $0 as Error }
+            expectation.fulfill()
+        }
+        XCTAssertNotNil(task)
+        wait(for: [expectation], timeout: timeout)
+        return try XCTUnwrap(outcome).get()
+    }
+
+    private func makeFixture() throws -> URL {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("disklens-tests-\(UUID().uuidString)", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root.appendingPathComponent("sub/deep"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appendingPathComponent("skipDir"), withIntermediateDirectories: true)
+
+        func write(_ relative: String, bytes: Int, fill: UInt8 = 0x5A) throws {
+            let url = root.appendingPathComponent(relative)
+            var data = Data(count: bytes)
+            if bytes > 0 { data.withUnsafeMutableBytes { memset($0.baseAddress, Int32(fill), bytes) } }
+            try data.write(to: url)
+        }
+
+        try write("a.bin", bytes: 10_000, fill: 1)
+        try write("sub/b.bin", bytes: 25_000, fill: 2)
+        try write("sub/deep/c.bin", bytes: 5_000, fill: 3)
+        try write("empty.txt", bytes: 0)
+        try write(".hidden", bytes: 123, fill: 4)
+        try write("skipDir/ignored.bin", bytes: 40_000, fill: 5)
+        try fm.createSymbolicLink(atPath: root.appendingPathComponent("link").path,
+                                 withDestinationPath: "a.bin")
+        return root
+    }
+
+    /// A tree large enough that a scan cannot finish before the test cancels
+    /// it, even on a fast machine.
+    private func makeBusyFixture(directories: Int = 120, filesPerDirectory: Int = 60) throws -> URL {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("disklens-busy-\(UUID().uuidString)", isDirectory: true)
+        let fm = FileManager.default
+        for d in 0..<directories {
+            let dir = root.appendingPathComponent("dir\(d)", isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            for f in 0..<filesPerDirectory {
+                fm.createFile(atPath: dir.appendingPathComponent("f\(f)").path, contents: nil)
+            }
+        }
+        return root
+    }
+
+    // MARK: - Formatting
+
+    func testByteFormatting() {
+        XCTAssertEqual(ByteFormat.string(0), "0 B")
+        XCTAssertEqual(ByteFormat.string(999), "999 B")
+        XCTAssertEqual(ByteFormat.string(1_000), "1 KB")
+        XCTAssertEqual(ByteFormat.string(1_500), "1.5 KB")
+        XCTAssertEqual(ByteFormat.string(12_340_000), "12.3 MB")
+        XCTAssertEqual(ByteFormat.string(348_380_860), "348 MB")
+        XCTAssertEqual(ByteFormat.string(1_234_567_890), "1.23 GB")
+        XCTAssertEqual(ByteFormat.string(21_300_000_000), "21.3 GB")
+        XCTAssertEqual(ByteFormat.string(245_107_195_904), "245 GB")
+        XCTAssertEqual(ByteFormat.parts(21_300_000_000).unit, "GB")
+    }
+
+    func testCountAndDurationFormatting() {
+        XCTAssertEqual(CountFormat.string(0), "0")
+        XCTAssertEqual(CountFormat.string(999), "999")
+        XCTAssertEqual(CountFormat.string(1000), "1,000")
+        XCTAssertEqual(CountFormat.string(233639), "233,639")
+        XCTAssertEqual(CountFormat.string(1_234_567), "1,234,567")
+        XCTAssertEqual(DurationFormat.string(0.42), "0.42 秒")
+        XCTAssertEqual(DurationFormat.string(1.84), "1.8 秒")
+        XCTAssertEqual(DurationFormat.string(12.2), "12 秒")
+        XCTAssertEqual(DurationFormat.string(72), "1 分 12 秒")
+    }
+
+    func testPercentageFormatting() {
+        XCTAssertEqual(PercentageFormat.string(0), "0%")
+        XCTAssertEqual(PercentageFormat.string(0.0004), "<0.1%")
+        XCTAssertEqual(PercentageFormat.string(0.004), "0.40%")
+        XCTAssertEqual(PercentageFormat.string(0.126), "13%")
+        XCTAssertEqual(PercentageFormat.string(0.5), "50%")
+    }
+
+    // MARK: - Squarified treemap
+
+    func testSquarifyCoversAreaWithoutOverlap() {
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 500)
+        let values: [Double] = [6, 6, 4, 3, 2, 2, 1, 0, 0.5]
+        let rects = TreemapLayoutEngine.squarify(values: values, in: bounds)
+        XCTAssertEqual(rects.count, values.count)
+        XCTAssertEqual(rects[7], .zero)
+        XCTAssertEqual(rects[8].width, 0)
+
+        let total = values.reduce(0, +)
+        let boundsArea = Double(bounds.width * bounds.height)
+        var areaSum = 0.0
+        for (index, rect) in rects.enumerated() where values[index] > 0 {
+            XCTAssertTrue(bounds.insetBy(dx: -0.01, dy: -0.01).contains(rect), "rect \(index) escaped bounds: \(rect)")
+            XCTAssertGreaterThan(rect.width, 0)
+            XCTAssertGreaterThan(rect.height, 0)
+            let expected = boundsArea * values[index] / total
+            XCTAssertEqual(Double(rect.width * rect.height), expected, accuracy: 0.5, "area mismatch for \(index)")
+            areaSum += Double(rect.width * rect.height)
+        }
+        XCTAssertEqual(areaSum, boundsArea, accuracy: 0.5)
+
+        for i in 0..<rects.count where values[i] > 0 {
+            for j in (i + 1)..<rects.count where values[j] > 0 {
+                let overlap = rects[i].intersection(rects[j])
+                XCTAssertTrue(overlap.isNull || overlap.width < 0.01 || overlap.height < 0.01,
+                              "rects \(i) and \(j) overlap: \(overlap)")
+            }
+        }
+    }
+
+    func testSquarifyHandlesEqualAndExtremeValues() {
+        let rects = TreemapLayoutEngine.squarify(values: [100, 1, 1, 1], in: CGRect(x: 10, y: 20, width: 400, height: 300))
+        XCTAssertEqual(rects.count, 4)
+        XCTAssertEqual(Double(rects[0].width * rects[0].height), 400 * 300 * 100 / 103, accuracy: 600)
+        let equal = TreemapLayoutEngine.squarify(values: [1, 1, 1, 1], in: CGRect(x: 0, y: 0, width: 100, height: 100))
+        for rect in equal {
+            XCTAssertEqual(Double(rect.width * rect.height), 2500, accuracy: 1.0)
+        }
+    }
+
+    // MARK: - Scanner
+
+    func testScanFixtureProducesAccurateTree() throws {
+        let root = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let skip = root.appendingPathComponent("skipDir").path
+        let result = try scanSync(root.path, options: ScanOptions(skipPaths: [skip]))
+
+        XCTAssertEqual(result.root.name, root.lastPathComponent)
+        XCTAssertTrue(result.root.isDirectory)
+        XCTAssertEqual(result.rootURL.path, root.path)
+
+        let names = Set(result.root.children.map { $0.name })
+        XCTAssertEqual(names, Set(["a.bin", "sub", "empty.txt", ".hidden", "link"]))
+        XCTAssertFalse(names.contains("skipDir"))
+
+        let a = try XCTUnwrap(result.root.children.first { $0.name == "a.bin" })
+        let sub = try XCTUnwrap(result.root.children.first { $0.name == "sub" })
+        let hidden = try XCTUnwrap(result.root.children.first { $0.name == ".hidden" })
+        let link = try XCTUnwrap(result.root.children.first { $0.name == "link" })
+        let empty = try XCTUnwrap(result.root.children.first { $0.name == "empty.txt" })
+
+        XCTAssertEqual(a.logicalSize, 10_000)
+        XCTAssertGreaterThanOrEqual(a.allocatedSize, 10_000)
+        XCTAssertEqual(hidden.logicalSize, 123)
+        XCTAssertEqual(empty.logicalSize, 0)
+        XCTAssertTrue(hidden.isHidden)
+        XCTAssertTrue(link.isSymlink)
+        XCTAssertFalse(link.isDirectory)
+        XCTAssertEqual(sub.logicalSize, 30_000)
+        XCTAssertEqual(sub.children.count, 2)
+        XCTAssertTrue(sub.hasReadError == false)
+
+        let deep = try XCTUnwrap(sub.children.first { $0.name == "deep" })
+        XCTAssertEqual(deep.logicalSize, 5_000)
+
+        // Root totals equal the sum of all non-directory nodes (including symlink).
+        var leafSum: UInt64 = 0
+        for case let node? in result.nodes where !node.isDirectory { leafSum += node.logicalSize }
+        XCTAssertEqual(result.root.logicalSize, UInt64(10_000 + 25_000 + 5_000 + 123) + link.logicalSize)
+        XCTAssertEqual(result.root.logicalSize, leafSum)
+        XCTAssertEqual(sub.logicalSize, UInt64(30_000))
+
+        // Directory count includes root + sub + deep; files include b.bin, c.bin and link.
+        XCTAssertEqual(result.directoryCount, 3)
+        XCTAssertEqual(result.root.fileCount, 6)
+        XCTAssertEqual(result.skippedCount, 0)
+
+        // URLs and path lookup.
+        XCTAssertEqual(a.url.standardizedFileURL.path, root.appendingPathComponent("a.bin").path)
+        XCTAssertEqual(deep.url.standardizedFileURL.path, root.appendingPathComponent("sub/deep").path)
+        XCTAssertEqual(a.relativePath, "a.bin")
+        XCTAssertEqual(deep.relativePath, "sub/deep")
+        XCTAssertTrue(result.node(atPath: root.appendingPathComponent("sub/deep").path) === deep)
+        XCTAssertNil(result.node(atPath: "/definitely/outside"))
+
+        // Largest files and search.
+        let largest = result.largestFiles(limit: 2)
+        XCTAssertEqual(largest.map { $0.name }, ["b.bin", "a.bin"])
+        XCTAssertEqual(result.search("bin").first?.name, "b.bin")
+        XCTAssertTrue(result.search("   ").isEmpty)
+        XCTAssertEqual(result.search("hidden").first?.name, ".hidden")
+
+        // Node lookup table aligns with ids.
+        for case let node? in result.nodes {
+            XCTAssertTrue(result.node(id: node.id) === node)
+        }
+    }
+
+    func testRemovingNodeUpdatesAncestorsAndQueries() throws {
+        let root = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = try scanSync(root.path)
+
+        let sub = try XCTUnwrap(result.root.children.first { $0.name == "sub" })
+        let beforeAllocated = result.root.allocatedSize
+        let beforeFiles = result.root.fileCount
+        let beforeDirs = result.directoryCount
+        let subAllocated = sub.allocatedSize
+        let deep = try XCTUnwrap(sub.children.first { $0.name == "deep" })
+
+        XCTAssertFalse(result.remove(result.root))
+        XCTAssertTrue(result.remove(sub))
+
+        XCTAssertEqual(result.root.allocatedSize, beforeAllocated - subAllocated)
+        XCTAssertEqual(result.root.fileCount, beforeFiles - 2)
+        XCTAssertEqual(result.directoryCount, beforeDirs - 2)
+        XCTAssertTrue(sub.isRemoved)
+        XCTAssertTrue(deep.isRemoved)
+        XCTAssertNil(result.node(id: sub.id))
+        XCTAssertNil(result.node(id: deep.id))
+        XCTAssertNil(result.root.children.first { $0.name == "sub" })
+        XCTAssertFalse(result.search("b.bin").contains { $0 === sub })
+        XCTAssertFalse(result.largestFiles(limit: 10).contains { $0 === deep })
+        XCTAssertFalse(result.remove(sub))
+    }
+
+    func testRemovingForeignNodeIsRejected() throws {
+        let root = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try scanSync(root.path)
+        let second = try scanSync(root.path)
+        let subInFirst = try XCTUnwrap(first.root.children.first { $0.name == "sub" })
+        let subInSecond = try XCTUnwrap(second.root.children.first { $0.name == "sub" })
+        let firstAllocated = first.root.allocatedSize
+        let firstDirs = first.directoryCount
+        let secondAllocated = second.root.allocatedSize
+        let secondDirs = second.directoryCount
+
+        // Ids restart at zero for every scan: nodes are bound to their result.
+        XCTAssertFalse(first.remove(subInSecond))
+        XCTAssertEqual(first.root.allocatedSize, firstAllocated)
+        XCTAssertEqual(first.directoryCount, firstDirs)
+        XCTAssertEqual(second.root.allocatedSize, secondAllocated)
+        XCTAssertEqual(second.directoryCount, secondDirs)
+        XCTAssertNotNil(second.node(id: subInFirst.id))
+
+        XCTAssertFalse(second.remove(subInFirst))
+        XCTAssertEqual(second.root.allocatedSize, secondAllocated)
+        XCTAssertEqual(second.directoryCount, secondDirs)
+
+        XCTAssertTrue(first.remove(subInFirst))
+        XCTAssertTrue(subInFirst.isRemoved)
+    }
+
+    func testCancelReportsCancelled() throws {
+        let busy = try makeBusyFixture()
+        defer { try? FileManager.default.removeItem(at: busy) }
+        let expectation = expectation(description: "cancel completes")
+        var cancelled = false
+        let task = DiskScanTask.start(rootPath: busy.path, displayName: "busy", progress: { _ in }) { result in
+            if case .failure(.cancelled) = result { cancelled = true }
+            expectation.fulfill()
+        }
+        XCTAssertNotNil(task)
+        task?.cancel()
+        wait(for: [expectation], timeout: 20)
+        XCTAssertTrue(cancelled)
+    }
+
+    func testReleasingRunningTaskDoesNotBlock() throws {
+        let busy = try makeBusyFixture()
+        defer { try? FileManager.default.removeItem(at: busy) }
+        let start = Date()
+        var task: DiskScanTask? = DiskScanTask.start(rootPath: busy.path, displayName: "orphan", progress: { _ in }) { _ in }
+        task = nil
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, "deinit must hand teardown to the reaper queue")
+
+        let root = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = try scanSync(root.path)
+        XCTAssertEqual(result.root.children.count, 6)
+    }
+
+    func testScanningMissingPathFailsGracefully() {
+        let expectation = expectation(description: "start should fail")
+        let task = DiskScanTask.start(rootPath: "/path/that/does/not/exist", displayName: "x", progress: { _ in }) { result in
+            if case .failure(let error) = result, case ScanError.startFailed = error {
+                expectation.fulfill()
+            } else {
+                XCTFail("expected startFailed, got \(result)")
+            }
+        }
+        XCTAssertNil(task)
+        wait(for: [expectation], timeout: 2)
+    }
+
+    func testScanOpenCodeVolumeOptional() throws {
+        guard FileManager.default.fileExists(atPath: "/Volumes/OpenCode") else {
+            throw XCTSkip("OpenCode volume not mounted")
+        }
+        let result = try scanSync("/Volumes/OpenCode", timeout: 120)
+        XCTAssertGreaterThan(result.root.logicalSize, 0)
+        XCTAssertGreaterThan(result.fileCount, 10)
+    }
+
+    // MARK: - Treemap & Sunburst on real trees
+
+    func testTreemapLayoutForFixture() throws {
+        let root = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = try scanSync(root.path, options: ScanOptions(skipPaths: [root.appendingPathComponent("skipDir").path]))
+        let bounds = CGRect(x: 0, y: 0, width: 900, height: 640)
+        let items = TreemapLayoutEngine.layout(node: result.root, in: bounds, maxDepth: 3)
+        XCTAssertFalse(items.isEmpty)
+
+        let top = items.filter { $0.depth == 0 }
+        XCTAssertEqual(top.count, 3) // a.bin, sub, .hidden; empty.txt and the symlink have zero allocated size
+        XCTAssertTrue(top.allSatisfy { $0.topIndex >= 0 })
+
+        // Top-level cells don't overlap and stay inside.
+        for i in 0..<top.count {
+            XCTAssertTrue(bounds.insetBy(dx: -0.5, dy: -0.5).contains(top[i].rect))
+            for j in (i + 1)..<top.count {
+                XCTAssertFalse(top[i].rect.intersects(top[j].rect.insetBy(dx: 0.5, dy: 0.5)))
+            }
+        }
+
+        let subCell = try XCTUnwrap(items.first { $0.name == "sub" && $0.depth == 0 })
+        XCTAssertTrue(subCell.isDirectory)
+        XCTAssertTrue(subCell.hasChildren)
+        XCTAssertGreaterThan(subCell.headerHeight, 0)
+        let subChildren = items.filter { $0.depth == 1 && $0.topIndex == subCell.topIndex }
+        XCTAssertEqual(Set(subChildren.map { $0.name }), Set(["b.bin", "deep"]))
+        for child in subChildren {
+            XCTAssertTrue(subCell.rect.insetBy(dx: -0.1, dy: -0.1).contains(child.rect))
+        }
+        XCTAssertEqual(Set(items.map { $0.id }).count, items.count, "cell ids must be unique")
+        for item in items where item.nodeID >= 0 {
+            XCTAssertNotNil(result.node(id: item.nodeID), "unknown node id \(item.nodeID)")
+        }
+    }
+
+    func testTreemapAggregatesManyChildren() {
+        let root = FileNode(id: 0, name: "root", flags: FileNodeFlags.directory, errorCode: 0, depth: 0,
+                            logicalSize: 0, allocatedSize: 0, fileCount: 0, ownLogicalSize: 0, ownAllocatedSize: 0,
+                            parent: nil, rootURL: nil)
+        var id = 1
+        var total: UInt64 = 0
+        for i in 1...50 {
+            let node = FileNode(id: id, name: "file\(id)", flags: 0, errorCode: 0, depth: 1,
+                                logicalSize: UInt64(i * 1000), allocatedSize: UInt64(i * 1000), fileCount: 1,
+                                ownLogicalSize: UInt64(i * 1000), ownAllocatedSize: UInt64(i * 1000),
+                                parent: root, rootURL: nil)
+            root.children.append(node)
+            total += UInt64(i * 1000)
+            id += 1
+        }
+        root.allocatedSize = total
+        root.logicalSize = total
+        root.fileCount = 50
+        let items = TreemapLayoutEngine.layout(node: root, in: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let top = items.filter { $0.depth == 0 }
+        XCTAssertEqual(top.count, 28)
+        let aggregate = try! XCTUnwrap(top.last { $0.isAggregate })
+        XCTAssertTrue(aggregate.name.hasPrefix("其他 "))
+        XCTAssertLessThan(aggregate.nodeID, 0)
+        XCTAssertEqual(Set(top.map { $0.id }).count, top.count)
+        XCTAssertEqual(top.reduce(UInt64(0)) { $0 + $1.size }, total)
+    }
+
+    func testSunburstLayout() throws {
+        let root = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = try scanSync(root.path, options: ScanOptions(skipPaths: [root.appendingPathComponent("skipDir").path]))
+        let arcs = SunburstLayoutEngine.layout(root: result.root, maxDepth: 4)
+        XCTAssertFalse(arcs.isEmpty)
+
+        let top = arcs.filter { $0.depth == 0 }
+        XCTAssertEqual(top.first?.name, "sub")
+        for arc in arcs {
+            XCTAssertGreaterThanOrEqual(arc.startAngle, 0)
+            XCTAssertLessThanOrEqual(arc.endAngle, Double.pi * 2 + 0.0001)
+            XCTAssertGreaterThan(arc.endAngle, arc.startAngle)
+            XCTAssertLessThanOrEqual(arc.depth, 3)
+        }
+        // Ordered by angle and non-overlapping within each depth.
+        for depth in 0..<4 {
+            let ring = arcs.filter { $0.depth == depth }.sorted { $0.startAngle < $1.startAngle }
+            for i in 1..<max(1, ring.count) {
+                XCTAssertGreaterThanOrEqual(ring[i].startAngle, ring[i - 1].endAngle - 0.0001,
+                                            "arcs overlap at depth \(depth)")
+            }
+        }
+        // "sub" should have a child arc for "deep" and "b.bin".
+        let sub = try XCTUnwrap(top.first { $0.name == "sub" })
+        let nested = arcs.filter { $0.depth == 1 && $0.topIndex == sub.topIndex }
+        XCTAssertEqual(Set(nested.map { $0.name }), Set(["b.bin", "deep"]))
+        // Total top-level span (including gaps) stays below a full circle.
+        let covered = top.reduce(0.0) { $0 + $1.span }
+        XCTAssertLessThan(covered, Double.pi * 2)
+        XCTAssertGreaterThan(covered, Double.pi * 2 * 0.9)
+    }
+
+    // MARK: - Optional manual benchmark
+
+    func testBenchmarkHomeWhenRequested() throws {
+        guard ProcessInfo.processInfo.environment["DISKLENS_BENCH"] == "1" else {
+            throw XCTSkip("Set DISKLENS_BENCH=1 to run the home directory benchmark")
+        }
+        let start = Date()
+        let result = try scanSync(NSHomeDirectory(), options: ScanOptions(skipPaths: []), timeout: 300)
+        let elapsed = Date().timeIntervalSince(start)
+        print(String(format: "BENCH home: %.3fs wall, %.3fs engine, %d files, %d entries, %@, skipped %d",
+                     elapsed, result.scanDuration, result.fileCount, result.scannedEntries,
+                     ByteFormat.string(result.totalAllocated), result.skippedCount))
+        XCTAssertGreaterThan(result.fileCount, 1000)
+    }
+}

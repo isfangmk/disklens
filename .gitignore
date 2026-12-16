@@ -1,0 +1,22 @@
+# Build products
+.build/
+dist/
+*.dmg
+*.o
+*.a
+*.xcarchive
+
+# Xcode / SwiftPM
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Generated icon intermediates
+Resources/AppIcon.iconset/
+
+# macOS
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes

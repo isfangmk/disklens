@@ -1,0 +1,4 @@
+module CDiskScanner {
+    header "CDiskScanner.h"
+    export *
+}

@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    name: Test engine & kit, build app bundle
+    runs-on: macos-13
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          swift --version
+          clang --version | head -1
+
+      - name: Run engine and kit tests
+        run: ./scripts/test_kit.sh
+
+      - name: Build, sign (ad-hoc) and verify the app bundle
+        run: |
+          ./scripts/build_app.sh
+          codesign --verify --deep --strict dist/DiskLens.app
+          test -x dist/DiskLens.app/Contents/MacOS/DiskLens
+          test -f dist/DiskLens.app/Contents/Resources/AppIcon.icns

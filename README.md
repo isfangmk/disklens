@@ -1,0 +1,242 @@
+# DiskLens · 磁盘透视
+
+[![Repo](https://img.shields.io/badge/GitHub-isfangmk%2Fdisklens-181717?logo=github&logoColor=white)](https://github.com/isfangmk/disklens)
+[![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-111418?logo=apple&logoColor=white)](#构建与运行)
+[![Swift](https://img.shields.io/badge/Swift-5.8-F05138?logo=swift&logoColor=white)](#架构与技术实现)
+[![C11](https://img.shields.io/badge/engine-C11-00599C?logo=c&logoColor=white)](#性能实测)
+[![License](https://img.shields.io/badge/license-MIT-3DA639)](LICENSE)
+[![Dependencies](https://img.shields.io/badge/dependencies-none-6FF2CB)](#构建与运行)
+
+> 看清每一字节的去向。
+
+DiskLens 是一款为 macOS 打造的原生磁盘空间分析应用：**C 语言多线程扫描引擎** + **SwiftUI 原生界面**，在几秒内透视整块磁盘，用矩形树图、旭日图、列表和大文件榜单把占用情况变得一目了然。所有分析完全在本机完成，不联网、不上传任何数据。
+
+![概览](docs/screenshots/overview.png)
+
+## 目录
+
+- [亮点](#亮点)
+- [界面预览](#界面预览)
+- [功能说明](#功能说明)
+- [性能实测](#性能实测)
+- [架构与技术实现](#架构与技术实现)
+- [构建与运行](#构建与运行)
+- [快捷键与交互](#快捷键与交互)
+- [测试与基准](#测试与基准)
+- [自动化环境变量](#自动化环境变量)
+- [隐私说明](#隐私说明)
+- [已知限制](#已知限制)
+- [参与贡献](#参与贡献)
+- [许可证](#许可证)
+
+## 亮点
+
+- **快**：全盘 56.8 GB / 68 万文件 / 92 万条目，引擎扫描耗时 **3.7 秒**（含构建对象图谱约 3.9 秒）。扫描过程中实时显示文件数、目录数、已发现大小、当前路径。
+- **好看**：深色 / 浅色 / 跟随系统三套外观，统一的语义化设计令牌（`Theme.swift`），光晕渐变、细腻的分层配色、流畅的动效；1460×920 窗口内完整呈现概览、图表、检视器三大信息区。
+- **好用**：概览仪表盘、全盘占比环、矩形树图、旭日图、可排序列表、Top 100 大文件、全局搜索、悬停提示、右键菜单、拖放文件夹、面包屑导航、在访达中显示、移到废纸篓（需确认）。
+- **原生**：纯 SwiftUI + 少量 AppKit（`NSViewRepresentable` 处理鼠标追踪与悬停），图标由脚本程序化生成，`.app` 由脚本从源码直接编译打包，不依赖 Xcode 工程或第三方依赖。
+- **克制**：不追踪、不联网、不需要管理员权限；删除只走系统废纸篓，且必须经过明确的确认弹窗。
+
+## 界面预览
+
+| 概览（深色） | 全盘分析完成后 |
+| --- | --- |
+| ![概览](docs/screenshots/overview.png) | ![概览·已分析](docs/screenshots/overview-analyzed.png) |
+
+| 矩形树图 | 旭日图 |
+| --- | --- |
+| ![矩形树图](docs/screenshots/treemap.png) | ![旭日图](docs/screenshots/sunburst.png) |
+
+| 列表视图 + 检视器 | Top 100 大文件 |
+| --- | --- |
+| ![列表](docs/screenshots/list.png) | ![大文件](docs/screenshots/large-files.png) |
+
+| 全局搜索 | 悬停占用提示 |
+| --- | --- |
+| ![搜索](docs/screenshots/search.png) | ![悬停提示](docs/screenshots/tooltip.png) |
+
+| 移入废纸篓确认 | 扫描进行中（浅色） |
+| --- | --- |
+| ![移到废纸篓确认](docs/screenshots/delete-confirm.png) | ![扫描中](docs/screenshots/scanning-light.png) |
+
+| 浅色主题 · 概览 | 浅色主题 · 矩形树图 | 浅色主题 · 列表 |
+| --- | --- | --- |
+| ![浅色概览](docs/screenshots/overview-light.png) | ![浅色树图](docs/screenshots/treemap-light.png) | ![浅色列表](docs/screenshots/list-light.png) |
+
+## 功能说明
+
+### 概览仪表盘
+- **实时容量环**：读取所选宗卷的总容量 / 可用空间 / 文件系统类型，用占比环与图例展示；点击「全面扫描」或快速卡片即可开始分析。
+- **快速分析**：应用程序、桌面、下载、文稿、资源库、图片、影片、音乐 8 个常用位置；分析完成后直接显示各位置占用大小与「✓ 已分析」状态。
+- **最近扫描**：记录最近的分析目标、占用大小、耗时与时间，点击即可重新扫描。
+- **磁盘洞察**：扫描完成后展示占用构成环（Users / Applications / System / 私有目录 / 系统及其他 / 可用空间）以及最大占用分类、最大文件、可用空间提示。
+- **拖放**：把任意文件夹拖到窗口中即可开始分析。
+
+### 空间分析
+- **矩形树图**：Squarified（Bruls 算法）嵌套矩形树图，按占用面积分配空间，父子层级内嵌呈现，带标题条、自适应标签与聚合格（「其他 N 项」）。悬停高亮并显示浮动提示，单击选中，双击进入文件夹。
+- **旭日图**：最多 4 层同心环，角度从 12 点钟方向顺时针展开，外圈为宽扇区提供引导标签；中心显示当前目录与总大小（悬停时显示扇区详情）。
+- **列表**：可按名称 / 大小 / 占比 / 项目数排序，显示图标、类型副标题、占比条与百分数；选中行高亮并联动检视器；右键菜单提供「进入文件夹 / 在访达中显示 / 复制路径 / 移到废纸篓」。
+- **大文件**：从全盘挑出最大的 100 个文件，给出合计占用与所在路径；支持定位到所在文件夹并在列表中选中（双击或在访达中显示），以及移到废纸篓。
+- **搜索**：`⌘F` 打开顶部搜索框，边输入边检索整个扫描结果，按占用从大到小返回前 120 项，展示类型标签、路径与占扫描总量比例；点击结果会自动进入对应文件夹并选中。
+- **检视器**：常驻右侧，显示当前选中项或当前目录的名称、类型、路径（可一键拷贝）、占用空间（已分配）与逻辑大小、占扫描总量比例、包含文件 / 直接子项 / 子文件夹数量、占用最大的子项列表，以及「进入文件夹」「在访达中显示」「移到废纸篓…」操作。
+
+### 扫描
+- 多线程 + `getattrlistbulk(2)` 批量读取属性，单次系统调用可获取大量目录项的元数据，避免逐文件 `lstat`。
+- 默认线程数为 `min(8, CPU 核数)`（至少 2 个），任务队列动态调度，跳过符号链接、默认不跨文件系统。
+- 扫描 `/` 时自动跳过 `/System/Volumes`、`/Volumes`、`/dev`、`/private/var/vm` 等虚拟 / 重复挂载位置。
+- 无权限或读取失败的目录会被跳过并计入「跳过」计数，不影响整体结果（有读取错误的目录会标记为部分结果）。
+- 扫描中可随时「取消扫描」；完成后可一键「重新扫描」。
+
+### 删除与安全
+- 「移到废纸篓…」只对扫描结果中的真实文件 / 文件夹开放，且**必须**在确认弹窗中点击「移到废纸篓」才会执行；扫描根目录与挂载点不可移除。
+- 删除通过系统 `NSWorkspace.recycle` 移入废纸篓，文件可在访达的废纸篓中恢复；删除后界面立即更新占用、计数与分享比例，并弹出「已移到废纸篓 · 释放 X」提示。
+- 即使删除完成时分析结果已被新的扫描替换，也不会误改新结果（详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 中的删除流程）。
+
+### 外观
+- 默认深色，支持浅色与跟随系统；顶栏右上角一键切换。
+- 主题偏好保存在 `UserDefaults`（`disklens.appearance`），也可用命令行切换：
+  ```bash
+  defaults write com.disklens.app disklens.appearance -string light   # dark / light / system
+  ```
+
+## 性能实测
+
+测试环境：Apple M2（8 核）、macOS 13.5.2、APFS、`-O3` / `-O -whole-module-optimization` 构建。数据为一次实测（2026-12-16）。
+
+| 扫描目标 | 墙钟耗时 | 引擎耗时 | 已分配大小 | 文件数 | 目录数 | 条目总数 | 跳过 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `/`（整盘，含跳过列表） | **3.89 s** | 3.69 s | 56.8 GB | 681,651 | 238,260 | 919,911 | 311 |
+| `~`（个人目录） | 1.17 s | 1.12 s | 22.6 GB | 200,214 | 34,960 | 235,174 | 49 |
+
+- 应用内摘要栏显示的引擎耗时与上表一致（约 3.7–3.9 秒）。
+- 耗时主要花在文件系统元数据读取上；对象图谱（约 92 万个 `FileNode`）在后台线程构建，不阻塞界面。
+- 重复扫描同一目标时受系统元数据缓存影响，耗时会进一步下降。
+
+复现方式见[测试与基准](#测试与基准)。
+
+## 架构与技术实现
+
+```
+Sources/
+├── CDiskScanner/     C11 扫描引擎（工作队列、getattrlistbulk、聚合、进度、取消）
+├── DiskLensKit/      Swift 模型与算法库（Scanner 封装、FileNode / ScanResult、树图与旭日图布局、格式化）
+└── DiskLens/         SwiftUI + AppKit 应用（Models：状态、类型、启动选项；UI：主题、组件与各页面）
+Tests/
+├── ManualTests/      独立测试套件（scripts/test_kit.sh 与 CI 使用，不依赖 XCTest / SwiftPM）
+└── DiskLensKitTests/ 同一批行为的 XCTest 版本（供完整 Xcode 工具链使用）
+scripts/              构建、测试、图标生成与窗口查询脚本
+docs/                 架构文档与界面截图
+Resources/            应用图标（AppIcon.icns、icon-1024.png）
+```
+
+- **扫描引擎**：工作队列 + `getattrlistbulk`，不跟随符号链接、默认不跨文件系统，`realpath` 归一化跳过路径；节点表扁平存储（父节点永远在子节点之前），完成后单趟逆序累加得到子树大小、文件数与目录数；取消通过原子标志即时生效。
+- **DiskLensKit**：`DiskScanTask` 在后台线程轮询进度并把扁平节点表构建成 `FileNode` 对象图；`ScanResult` 维护 `id → FileNode` 查找表、搜索、大文件与删除记账（校验节点归属，拒绝跨结果误删）；`TreemapLayoutEngine` 实现 Squarified 嵌套树图与聚合格；`SunburstLayoutEngine` 生成 4 层环形布局。
+- **应用层**：`AppModel` 统一管理扫描代际、历史、导航、搜索缓存与删除流程；图表用 `Canvas` 自绘 + `NSView` 鼠标追踪（`MouseArea`）完成悬停、选中与双击；`LaunchOptions` 封装自动化环境变量。
+
+完整说明（数据结构、线程模型、聚合算法、删除时序、测试策略与设计取舍）见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**。
+
+## 构建与运行
+
+**环境要求**：macOS 13 及以上、Xcode Command Line Tools（`xcode-select --install`）。不需要 Xcode IDE、SwiftPM 联网或任何第三方依赖。
+
+```bash
+# 0. 获取源码
+git clone https://github.com/isfangmk/disklens.git
+cd disklens
+```
+
+```bash
+# 构建 dist/DiskLens.app 并做 ad-hoc 签名
+./scripts/build_app.sh
+
+# 构建并安装到 /Applications
+./scripts/build_app.sh --install
+
+# 构建、生成 dist/DiskLens-1.0.0.dmg 并安装
+./scripts/build_app.sh --dmg --install
+
+# 重新生成应用图标（Resources/icon-1024.png + Resources/AppIcon.icns）
+./scripts/make_icon.sh
+```
+
+也可以使用 `Makefile` 快捷方式：`make build`、`make test`、`make bench`、`make dmg`、`make install`、`make icon`、`make run`、`make clean`。
+
+构建完成后直接双击 `dist/DiskLens.app`（或 `/Applications/DiskLens.app`），或命令行启动：
+
+```bash
+open -a /Applications/DiskLens.app
+```
+
+> `Package.swift` 为使用完整 Xcode 工具链的贡献者保留（`swift build` / `swift test`）。本机与 CI 统一使用 `scripts/` 下的脚本：只需要 Command Line Tools，不依赖 XCTest。
+
+## 快捷键与交互
+
+| 操作 | 方式 |
+| --- | --- |
+| 打开文件夹… | `⌘O`，或拖放文件夹到窗口，或顶栏「打开文件夹」 |
+| 重新扫描当前目标 | `⌘R`，或顶栏「重新扫描」 |
+| 搜索 | `⌘F`，或顶栏搜索框 |
+| 切换视图（树图 / 旭日图 / 列表 / 大文件） | `⌘1` `⌘2` `⌘3` `⌘4` |
+| 选中条目 / 扇区 | 单击 |
+| 进入文件夹 | 双击（列表、树图、旭日图均可），或检视器「进入文件夹」，或面包屑 |
+| 返回上一级 | 顶栏 / 面包屑左侧返回按钮 |
+| 取消选中 | 单击空白处 / 图表空白区域 |
+| `Esc` | 依次：清除搜索 → 取消选中 → 返回上一级（有选中项时先取消选中） |
+| 悬停查看占用详情 | 鼠标悬停在树图 / 旭日图扇区或容量环上 |
+| 在访达中显示 / 复制路径 / 移到废纸篓 | 检视器按钮，或列表 / 大文件行右键菜单 |
+
+## 测试与基准
+
+```bash
+# 编译 C 引擎 + DiskLensKit 并运行全部检查
+./scripts/test_kit.sh
+
+# 追加合成基准与真实目录基准
+./scripts/test_kit.sh --bench
+./scripts/test_kit.sh --bench-root /
+
+# 或直接使用已编译的测试二进制
+.build/manual/disklens-tests --bench --bench-root /
+```
+
+检查覆盖：字节 / 百分比 / 日期格式化、Squarified 树图与旭日图布局不变量（面积守恒、无重叠、覆盖完整、排序与聚合上限）、真实 fixture 扫描（大小、文件数、目录数、符号链接、隐藏文件、跳过路径、错误目录）、删除记账与跨结果节点拒绝、任务生命周期（取消、非阻塞释放）等。CI（`.github/workflows/ci.yml`）在 macOS 13 上运行同一套测试并构建、校验 `.app`。
+
+## 自动化环境变量
+
+以下环境变量用于自动化截图与端到端验证（可用 `open -n dist/DiskLens.app --env KEY=VALUE ...` 传入）：
+
+| 变量 | 作用 |
+| --- | --- |
+| `DISKLENS_AUTOSCAN=/路径` | 启动后自动扫描指定路径（支持 `~`） |
+| `DISKLENS_AUTOSCAN_VOLUME=1` | 把自动扫描的目标视为宗卷路径（不传时按已挂载宗卷自动判断） |
+| `DISKLENS_AUTOSCAN_NAME=名称` | 覆盖自动扫描目标的显示名 |
+| `DISKLENS_VIEW=treemap\|sunburst\|list\|largeFiles` | 首次扫描完成后切换视图 |
+| `DISKLENS_FOLDER=相对路径或绝对路径` | 首次扫描完成后进入指定文件夹（如 `Library`、`/Applications`） |
+| `DISKLENS_FOCUS=相对路径或绝对路径` | 首次扫描完成后选中指定条目 |
+| `DISKLENS_SEARCH=关键字` | 首次扫描完成后预填并打开搜索 |
+| `DISKLENS_ROUTE=overview` | 首次扫描完成后停留在概览页（默认进入空间分析） |
+
+除 `DISKLENS_AUTOSCAN*` 外，其余选项只在**首次**扫描完成后应用一次，之后的重新扫描与交互不受影响。
+
+## 隐私说明
+
+- 所有扫描、布局、搜索与删除都在本机完成，应用不包含任何网络请求代码，也不收集遥测或使用统计。
+- 只读取文件系统的元数据（名称、类型、逻辑大小、已分配大小、文件数），不读取文件内容。
+- 应用偏好与扫描历史仅保存在本机 `UserDefaults`（`com.disklens.app`），历史只记录路径、名称、大小与耗时。
+
+## 已知限制
+
+- **ad-hoc 签名**：应用未经过 Apple 公证。首次打开如被 Gatekeeper 拦截，请右键选择「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/DiskLens.app`。
+- **系统保护目录**：受 TCC 保护的目录（如「照片」图库、邮件、信息等）在未授权时会被跳过并计入「跳过」或标记为部分结果；首次访问桌面 / 文稿 / 下载等位置时系统可能弹出权限询问。
+- **硬链接**：同一文件的多个硬链接按目录项分别计入，可能略高于实际占用；APFS 克隆与压缩由文件系统上报的已分配大小体现。
+- **包（Package）**：`.app`、`.framework`、`.photoslibrary` 等作为单个项目展示与导航，不会在界面中继续进入其内部目录（内部文件仍计入大小，并参与大文件 / 搜索）。
+- **逻辑大小与已分配大小**：APFS 克隆、压缩、写时复制与稀疏文件会导致两者不同；界面默认展示已分配大小，检视器同时给出两者。
+- **只读分析**：除用户明确确认的「移到废纸篓」外，应用不会修改磁盘上的任何文件。
+
+## 参与贡献
+
+欢迎提交 [Issue](https://github.com/isfangmk/disklens/issues) 与 Pull Request！开发环境、编码约定、测试要求与提交流程见 [CONTRIBUTING.md](CONTRIBUTING.md)；版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。

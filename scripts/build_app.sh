@@ -145,6 +145,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# The bundle version and VERSION are one source; fail loudly if they ever drift.
+PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+if [ "$PLIST_VERSION" != "$VERSION" ]; then
+    echo "error: Info.plist version ($PLIST_VERSION) does not match VERSION ($VERSION)" >&2
+    exit 1
+fi
+
 # ---------------------------------------------------------------------------
 # 5. Ad-hoc code signature
 # ---------------------------------------------------------------------------

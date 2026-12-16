@@ -76,26 +76,36 @@ public final class ScanResult {
     /// allocated size descending. Only files in the subtree are considered, so
     /// the result follows the folder the user is currently looking at. Passing
     /// the scan root yields the global top list.
+    ///
+    /// Selection uses a bounded min-heap: the cost is O(n log k) time and O(k)
+    /// extra memory for n files in the subtree and k = `limit`. Collecting
+    /// every file and sorting it instead takes several seconds on the whole
+    /// disk, because hundreds of thousands of entries tie on size and hit the
+    /// localized name comparison.
     public func largestFiles(in folder: FileNode, limit: Int = 100, includeHidden: Bool = true) -> [FileNode] {
         guard limit > 0, folder.isDirectory, !folder.isRemoved else { return [] }
-        var files: [FileNode] = []
-        files.reserveCapacity(min(limit * 4, 2048))
-        var stack: [FileNode] = [folder]
-        while let current = stack.popLast() {
-            for child in current.children where !child.isRemoved {
-                if child.isDirectory {
-                    stack.append(child)
-                } else if child.size > 0 && (includeHidden || !child.isHidden) {
-                    files.append(child)
+        var heap = LargestFilesHeap(limit: limit)
+
+        if folder === root {
+            // Flat lookup table: contiguous storage, no pointer chasing.
+            for case let node? in nodes {
+                if node.isRemoved || node.isDirectory || node.size == 0 { continue }
+                if !includeHidden && node.isHidden { continue }
+                heap.consider(node)
+            }
+        } else {
+            var stack: [FileNode] = [folder]
+            while let current = stack.popLast() {
+                for child in current.children where !child.isRemoved {
+                    if child.isDirectory {
+                        stack.append(child)
+                    } else if child.size > 0 && (includeHidden || !child.isHidden) {
+                        heap.consider(child)
+                    }
                 }
             }
         }
-        files.sort { lhs, rhs in
-            if lhs.size != rhs.size { return lhs.size > rhs.size }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
-        if files.count > limit { files.removeLast(files.count - limit) }
-        return files
+        return heap.sortedItems
     }
 
     /// Case-insensitive search over names, ordered by size.
@@ -169,5 +179,78 @@ public final class ScanResult {
             count += directoryCount(in: child)
         }
         return count
+    }
+}
+
+/// Bounded min-heap that keeps the `limit` best files seen so far.
+///
+/// "Better" means: larger allocated size, then localized name ascending, then
+/// smaller id. The root of the heap is always the worst kept file so it can be
+/// replaced first. The size check rejects almost every file with a single
+/// integer comparison, which is what keeps a whole-disk top-100 query fast.
+private struct LargestFilesHeap {
+    let limit: Int
+    private(set) var items: [FileNode] = []
+
+    init(limit: Int) {
+        self.limit = limit
+        items.reserveCapacity(min(limit, 256))
+    }
+
+    /// True when `lhs` ranks before `rhs` in the final list.
+    static func isBetter(_ lhs: FileNode, than rhs: FileNode) -> Bool {
+        if lhs.size != rhs.size { return lhs.size > rhs.size }
+        let order = lhs.name.localizedStandardCompare(rhs.name)
+        if order != .orderedSame { return order == .orderedAscending }
+        return lhs.id < rhs.id
+    }
+
+    /// Heap order: the worst kept file sits at index 0.
+    private static func isWorse(_ lhs: FileNode, than rhs: FileNode) -> Bool {
+        isBetter(rhs, than: lhs)
+    }
+
+    mutating func consider(_ file: FileNode) {
+        if items.count < limit {
+            items.append(file)
+            siftUp(items.count - 1)
+            return
+        }
+        let worst = items[0]
+        if file.size < worst.size { return }
+        if file.size == worst.size && !Self.isBetter(file, than: worst) { return }
+        items[0] = file
+        siftDown(0)
+    }
+
+    var sortedItems: [FileNode] {
+        items.sorted { Self.isBetter($0, than: $1) }
+    }
+
+    private mutating func siftUp(_ index: Int) {
+        var child = index
+        while child > 0 {
+            let parent = (child - 1) / 2
+            guard Self.isWorse(items[child], than: items[parent]) else { break }
+            items.swapAt(child, parent)
+            child = parent
+        }
+    }
+
+    private mutating func siftDown(_ index: Int) {
+        var parent = index
+        let count = items.count
+        while true {
+            let left = parent * 2 + 1
+            guard left < count else { break }
+            var worst = left
+            let right = left + 1
+            if right < count && Self.isWorse(items[right], than: items[left]) {
+                worst = right
+            }
+            guard Self.isWorse(items[worst], than: items[parent]) else { break }
+            items.swapAt(parent, worst)
+            parent = worst
+        }
     }
 }

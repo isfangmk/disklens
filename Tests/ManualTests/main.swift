@@ -389,6 +389,75 @@ do {
     }
 }
 
+// MARK: - Largest files selection
+
+section("Largest files selection")
+do {
+    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("disklens-topk-\(UUID().uuidString)", isDirectory: true)
+    let fm = FileManager.default
+    let nested = root.appendingPathComponent("nested", isDirectory: true)
+    try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    // 240 files with only 7 distinct sizes produce many ties on allocated size;
+    // the heap has to fall back to name ordering exactly like the old full sort.
+    for i in 0..<240 {
+        let bytes = ((i * 37) % 7 + 1) * 4096
+        try Data(count: bytes).write(to: root.appendingPathComponent(String(format: "f%03d.bin", i)))
+    }
+    for i in 0..<12 {
+        try Data(count: (i + 1) * 8192).write(to: nested.appendingPathComponent("n\(i).bin"))
+    }
+    try Data(count: 100_000).write(to: root.appendingPathComponent(".hidden-big"))
+    try Data(count: 0).write(to: root.appendingPathComponent("zero.bin"))
+
+    guard let result = scanSync(root.path) else { exit(1) }
+
+    // Reference implementation: collect the subtree by brute force and sort.
+    func bruteForce(_ folder: FileNode, limit: Int, includeHidden: Bool) -> [FileNode] {
+        var files: [FileNode] = []
+        func walk(_ node: FileNode) {
+            for child in node.children where !child.isRemoved {
+                if child.isDirectory {
+                    walk(child)
+                } else if child.size > 0 && (includeHidden || !child.isHidden) {
+                    files.append(child)
+                }
+            }
+        }
+        walk(folder)
+        files.sort { lhs, rhs in
+            if lhs.size != rhs.size { return lhs.size > rhs.size }
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            if order != .orderedSame { return order == .orderedAscending }
+            return lhs.id < rhs.id
+        }
+        return Array(files.prefix(limit))
+    }
+
+    for limit in [1, 5, 25, 100, 253, 400] {
+        let got = result.largestFiles(in: result.root, limit: limit)
+        let expected = bruteForce(result.root, limit: limit, includeHidden: true)
+        checkEqual(got.map { $0.id }, expected.map { $0.id }, "heap top-\(limit) matches full sort")
+    }
+    checkEqual(result.largestFiles(in: result.root, limit: 400).count, 253, "limit above file count returns every file")
+    check(result.largestFiles(in: result.root, limit: 400).allSatisfy { !$0.isDirectory && $0.size > 0 }, "only non-empty files")
+
+    let visible = result.largestFiles(in: result.root, limit: 400, includeHidden: false)
+    check(!visible.contains { $0.name == ".hidden-big" }, "hidden files excluded when requested")
+    checkEqual(visible.map { $0.id }, bruteForce(result.root, limit: 400, includeHidden: false).map { $0.id }, "hidden filter matches full sort")
+    checkEqual(result.largestFiles(in: result.root, limit: 5, includeHidden: false).first?.name, "n11.bin", "largest visible file when hidden files are excluded")
+    checkEqual(result.largestFiles(in: result.root, limit: 5).first?.name, ".hidden-big", "hidden file ranks first when included")
+
+    guard let nestedNode = result.node(atPath: nested.path) else { exit(1) }
+    let nestedGot = result.largestFiles(in: nestedNode, limit: 50)
+    checkEqual(nestedGot.map { $0.id }, bruteForce(nestedNode, limit: 50, includeHidden: true).map { $0.id }, "nested scope matches full sort")
+    checkEqual(nestedGot.count, 12, "nested scope count")
+    checkEqual(result.largestFiles(in: result.root, limit: 3).map { $0.name }, result.largestFiles(in: result.root, limit: 10).prefix(3).map { $0.name }, "prefix of a larger limit is stable")
+    checkEqual(result.largestFiles(in: result.root, limit: 0).count, 0, "zero limit")
+}
+
 // MARK: - Cancellation & lifecycle
 
 section("Cancellation & task lifecycle")

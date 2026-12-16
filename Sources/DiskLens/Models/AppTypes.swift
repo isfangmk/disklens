@@ -1,6 +1,20 @@
 import Foundation
 import DiskLensKit
 
+// MARK: - App version
+
+enum AppVersion {
+    /// Marketing version shown in the UI. It comes from the app bundle's
+    /// `CFBundleShortVersionString`, which `scripts/build_app.sh` fills in from
+    /// the repository's VERSION file — the same value that names the DMG and
+    /// has to match the `v*` release tag. Falls back to "dev" for unbundled runs.
+    static var display: String {
+        let value = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "dev" : trimmed
+    }
+}
+
 // MARK: - Navigation & appearance
 
 enum AppRoute: Equatable {

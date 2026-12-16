@@ -300,6 +300,11 @@ defense.
   a selection already set (used by "locate" and search).
 - `InspectorView` shows the selected node or, without selection, the current
   folder. Delete is disabled for the scan root and mount points.
+- The version badge in the sidebar is not hard-coded: `AppVersion.display`
+  reads the bundle's `CFBundleShortVersionString`, which `build_app.sh` fills
+  from the repository `VERSION` file (and verifies after assembling the
+  bundle). Bumping `VERSION` / the release tag is the only place a version
+  number lives.
 
 ### Automation hooks (`LaunchOptions`)
 

@@ -108,13 +108,17 @@ struct SidebarView: View {
                     .foregroundColor(theme.textSecondary)
             }
             Spacer(minLength: 0)
-            Text("1.0")
+            Text(AppVersion.display)
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .monospacedDigit()
                 .foregroundColor(theme.textTertiary)
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(theme.surfaceSunken))
                 .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
+                .help("DiskLens \(AppVersion.display)")
         }
     }
 

@@ -4,7 +4,7 @@
 #
 #   ./scripts/build_app.sh            # build dist/DiskLens.app
 #   ./scripts/build_app.sh --install  # build, then copy to /Applications
-#   ./scripts/build_app.sh --dmg      # build, then also create dist/DiskLens-1.0.0.dmg
+#   ./scripts/build_app.sh --dmg      # build, then also create dist/DiskLens-<version>.dmg
 #   ./scripts/build_app.sh --help     # show usage
 set -euo pipefail
 
@@ -30,7 +30,13 @@ done
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="1.0.0"
+# The version lives in the VERSION file at the repository root so that the
+# app bundle, the DMG name and the release tag check all share one source.
+if [ -f "$ROOT/VERSION" ]; then
+    VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+else
+    VERSION="1.0.0"
+fi
 BUILD_NUMBER="1"
 APP_NAME="DiskLens"
 BUNDLE_ID="com.disklens.app"

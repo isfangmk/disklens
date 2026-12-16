@@ -4,6 +4,7 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-111418?logo=apple&logoColor=white)](#构建与运行)
 [![Swift](https://img.shields.io/badge/Swift-5.8-F05138?logo=swift&logoColor=white)](#架构与技术实现)
 [![C11](https://img.shields.io/badge/engine-C11-00599C?logo=c&logoColor=white)](#性能实测)
+[![Release](https://img.shields.io/github/v/release/isfangmk/disklens?display_name=tag)](https://github.com/isfangmk/disklens/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-3DA639)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-6FF2CB)](#构建与运行)
 
@@ -137,6 +138,22 @@ Resources/            应用图标（AppIcon.icns、icon-1024.png）
 完整说明（数据结构、线程模型、聚合算法、删除时序、测试策略与设计取舍）见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**。
 
 ## 构建与运行
+
+### 下载安装
+
+从 [GitHub Releases](https://github.com/isfangmk/disklens/releases/latest) 下载最新版本：
+
+| 文件 | 说明 |
+| --- | --- |
+| `DiskLens-<版本>.dmg` | 打开后把 DiskLens 拖入「应用程序」（内置 Applications 快捷方式） |
+| `DiskLens-<版本>-macOS.zip` | 应用包压缩版，解压后直接运行 |
+| `SHA256SUMS.txt` | 以上文件的 SHA-256 校验值 |
+
+系统要求 macOS 13 Ventura 及以上。应用为 ad-hoc 签名，首次打开如被 Gatekeeper 拦截，请右键选择「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/DiskLens.app`。
+
+> 发布由标签自动触发：推送 `v*` 标签后 `.github/workflows/release.yml` 会自动运行测试、构建并校验 `.app` / DMG、生成 ZIP 与校验和，并用 `CHANGELOG.md` 中对应版本的条目作为说明创建 GitHub Release。版本号统一维护在仓库根目录的 `VERSION` 文件中。
+
+### 从源码构建
 
 **环境要求**：macOS 13 及以上、Xcode Command Line Tools（`xcode-select --install`）。不需要 Xcode IDE、SwiftPM 联网或任何第三方依赖。
 

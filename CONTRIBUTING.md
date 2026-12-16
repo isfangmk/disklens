@@ -92,6 +92,31 @@ short:
   into a given scan, view, folder, selection or search and captured with
   `screencapture -l <windowID>`.
 
+## Releasing
+
+Releases are cut from `main` and published automatically from a tag:
+
+1. Bump `VERSION` (used by `scripts/build_app.sh` for the app bundle and DMG
+   name) and move the `[Unreleased]` notes in `CHANGELOG.md` into a new
+   `## [x.y.z] - YYYY-MM-DD` section. Add the matching link definitions at the
+   bottom of the changelog.
+2. Merge the release preparation to `main` and wait for CI to pass.
+3. Tag the commit and push the tag:
+
+   ```bash
+   git tag -a v1.0.0 -m "DiskLens 1.0.0"
+   git push origin v1.0.0
+   ```
+
+4. `.github/workflows/release.yml` then checks that the tag matches `VERSION`,
+   runs the test suite, builds the app and DMG, verifies the signature and
+   image, packs the zipped app, writes `SHA256SUMS.txt`, and publishes a
+   GitHub Release titled `DiskLens <version>` with `scripts/release_notes.sh`
+   output (the changelog section) as release notes. Tags with a hyphen
+   (for example `v1.1.0-beta.1`) are published as pre-releases.
+
+Preview the release notes locally with `./scripts/release_notes.sh 1.0.0`.
+
 ## Pull requests
 
 1. Open an issue first for anything larger than a small fix so the approach

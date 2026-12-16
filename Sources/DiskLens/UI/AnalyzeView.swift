@@ -218,6 +218,7 @@ struct AnalyzeView: View {
         .onTapGesture {
             searchFocused = true
         }
+        .help("在当前文件夹（面包屑所在位置）中搜索 (⌘F)")
     }
 
     // MARK: Summary bar
@@ -327,8 +328,8 @@ struct AnalyzeView: View {
         .overlay {
             if searching {
                 SearchOverlay(query: model.searchText,
-                              results: model.searchResults,
-                              scanTotal: result.totalAllocated,
+                              results: model.searchResults(in: folder),
+                              folder: folder,
                               onPick: { node in
                                   hoverInfo = nil
                                   model.openSearchResult(node)
@@ -451,7 +452,8 @@ struct AnalyzeView: View {
 struct SearchOverlay: View {
     let query: String
     let results: [FileNode]
-    let scanTotal: UInt64
+    /// Folder the search is scoped to: the folder in the breadcrumb.
+    let folder: FileNode
     let onPick: (FileNode) -> Void
     let onClear: () -> Void
 
@@ -496,13 +498,13 @@ struct SearchOverlay: View {
             if results.isEmpty {
                 ChartEmptyState(symbol: "magnifyingglass",
                                 title: "没有找到匹配的项目",
-                                message: "没有名称包含 “\(trimmed)” 的文件或文件夹。\n换个关键词试试，例如扩展名或文件夹的一部分。")
+                                message: "在「\(folder.name)」中没有名称包含 “\(trimmed)” 的文件或文件夹。\n换个关键词，或前往上一级文件夹再搜索。")
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(results.enumerated()), id: \.element.id) { index, node in
                             SearchResultRow(node: node,
-                                            scanTotal: scanTotal,
+                                            scopeFolder: folder,
                                             isHovered: hoveredID == node.id,
                                             onHover: { inside in
                                                 if inside { hoveredID = node.id } else if hoveredID == node.id { hoveredID = nil }
@@ -525,16 +527,20 @@ struct SearchOverlay: View {
     }
 
     private var resultSummary: String {
+        let scope = folder.isRoot
+            ? "在整个扫描结果中匹配名称"
+            : "在当前文件夹「\(folder.name)」中匹配名称"
         if results.count >= 120 {
-            return "在整个扫描结果中匹配名称 · 显示占用空间最大的前 120 项"
+            return "\(scope) · 显示占用空间最大的前 120 项"
         }
-        return "在整个扫描结果中匹配名称 · 找到 \(results.count) 项"
+        return "\(scope) · 找到 \(results.count) 项"
     }
 }
 
 struct SearchResultRow: View {
     let node: FileNode
-    let scanTotal: UInt64
+    /// Folder the search is scoped to; paths are shown relative to it.
+    let scopeFolder: FileNode
     let isHovered: Bool
     let onHover: (Bool) -> Void
     let onPick: () -> Void
@@ -544,8 +550,18 @@ struct SearchResultRow: View {
     private var visual: FileVisual { FileVisuals.visual(for: node, theme: theme) }
 
     private var locationText: String {
-        let parent = node.relativeParentPath
-        return parent.isEmpty ? "扫描根目录" : parent
+        var parts: [String] = []
+        var cursor = node.parent
+        while let current = cursor, current !== scopeFolder, current.parent != nil {
+            parts.append(current.name)
+            cursor = current.parent
+        }
+        if cursor !== scopeFolder {
+            // Defensive fallback: show the path relative to the scan root.
+            let parent = node.relativeParentPath
+            return parent.isEmpty ? "扫描根目录" : parent
+        }
+        return parts.isEmpty ? "当前文件夹" : parts.reversed().joined(separator: "/")
     }
 
     private var kindText: String {
@@ -588,7 +604,7 @@ struct SearchResultRow: View {
                         .monospacedDigit()
                         .foregroundColor(theme.textPrimary)
                         .lineLimit(1)
-                    Text("占扫描 \(PercentageFormat.string(Double(node.size) / Double(max(scanTotal, 1))))")
+                    Text("占当前文件夹 \(PercentageFormat.string(Double(node.size) / Double(max(scopeFolder.size, 1))))")
                         .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         .monospacedDigit()
                         .foregroundColor(theme.textTertiary)

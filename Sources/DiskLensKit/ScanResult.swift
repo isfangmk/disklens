@@ -84,7 +84,7 @@ public final class ScanResult {
     /// localized name comparison.
     public func largestFiles(in folder: FileNode, limit: Int = 100, includeHidden: Bool = true) -> [FileNode] {
         guard limit > 0, folder.isDirectory, !folder.isRemoved else { return [] }
-        var heap = LargestFilesHeap(limit: limit)
+        var heap = TopNodesHeap(limit: limit)
 
         if folder === root {
             // Flat lookup table: contiguous storage, no pointer chasing.
@@ -108,23 +108,44 @@ public final class ScanResult {
         return heap.sortedItems
     }
 
-    /// Case-insensitive search over names, ordered by size.
+    /// Case-insensitive search over names in the whole scan result, ordered
+    /// by size (descending). Equivalent to `search(_:in:limit:)` scoped to the
+    /// scan root.
     public func search(_ query: String, limit: Int = 120) -> [FileNode] {
+        search(query, in: root, limit: limit)
+    }
+
+    /// Case-insensitive search over the names of live descendants of `folder`
+    /// (recursively), ordered by size (descending). `folder` itself never
+    /// matches. Passing the scan root searches the whole result.
+    ///
+    /// Only nodes that belong to this result are searched; a folder from an
+    /// older scan is rejected because ids restart at zero for every scan.
+    /// Matches are kept in a bounded min-heap, so a broad query does not sort
+    /// every hit just to return the largest `limit` of them.
+    public func search(_ query: String, in folder: FileNode, limit: Int = 120) -> [FileNode] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        var matches: [FileNode] = []
-        for case let node? in nodes {
-            if node.isRemoved || node === root { continue }
-            if node.name.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
-                matches.append(node)
+        guard !trimmed.isEmpty, limit > 0, folder.isDirectory, !folder.isRemoved else { return [] }
+        guard nodes.indices.contains(folder.id), nodes[folder.id] === folder else { return [] }
+
+        let needle = SearchNeedle(trimmed)
+        var heap = TopNodesHeap(limit: limit)
+        if folder === root {
+            // Flat lookup table: contiguous storage, no pointer chasing.
+            for case let node? in nodes {
+                if node.isRemoved || node === root { continue }
+                if needle.matches(node.name) { heap.consider(node) }
+            }
+        } else {
+            var stack: [FileNode] = [folder]
+            while let current = stack.popLast() {
+                for child in current.children where !child.isRemoved {
+                    if needle.matches(child.name) { heap.consider(child) }
+                    if child.isDirectory { stack.append(child) }
+                }
             }
         }
-        matches.sort { lhs, rhs in
-            if lhs.size != rhs.size { return lhs.size > rhs.size }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
-        if matches.count > limit { matches.removeLast(matches.count - limit) }
-        return matches
+        return heap.sortedItems
     }
 
     /// Removes a node (and its whole subtree) from the live tree and adjusts
@@ -182,13 +203,14 @@ public final class ScanResult {
     }
 }
 
-/// Bounded min-heap that keeps the `limit` best files seen so far.
+/// Bounded min-heap that keeps the `limit` best nodes seen so far. Used by
+/// both top-K largest-file selection and top-K search results.
 ///
 /// "Better" means: larger allocated size, then localized name ascending, then
-/// smaller id. The root of the heap is always the worst kept file so it can be
-/// replaced first. The size check rejects almost every file with a single
-/// integer comparison, which is what keeps a whole-disk top-100 query fast.
-private struct LargestFilesHeap {
+/// smaller id. The root of the heap is always the worst kept node so it can be
+/// replaced first. The size check rejects almost every candidate with a single
+/// integer comparison, which is what keeps whole-disk queries fast.
+private struct TopNodesHeap {
     let limit: Int
     private(set) var items: [FileNode] = []
 
@@ -252,5 +274,75 @@ private struct LargestFilesHeap {
             items.swapAt(parent, worst)
             parent = worst
         }
+    }
+}
+
+/// Pre-processed search query.
+///
+/// Plain ASCII queries — the common case while typing — take a fast UTF-8
+/// path that folds ASCII letters only, which is several times faster than
+/// Foundation's full Unicode search across hundreds of thousands of names.
+/// Queries containing non-ASCII characters fall back to Foundation's
+/// case- and diacritic-insensitive search.
+private struct SearchNeedle {
+    private let original: String
+    private let folded: [UInt8]
+    private let isASCII: Bool
+
+    init(_ query: String) {
+        original = query
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(query.utf8.count)
+        var ascii = true
+        for byte in query.utf8 {
+            if byte >= 0x80 { ascii = false }
+            bytes.append((byte >= 65 && byte <= 90) ? byte + 32 : byte)
+        }
+        folded = bytes
+        isASCII = ascii
+    }
+
+    func matches(_ name: String) -> Bool {
+        guard isASCII else {
+            return name.range(of: original, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+        if folded.isEmpty { return true }
+        if let hit = name.utf8.withContiguousStorageIfAvailable({ Self.contains(folded, in: $0) }) {
+            return hit
+        }
+        return Self.contains(folded, in: Array(name.utf8))
+    }
+
+    /// Needle bytes are all ASCII, so they can never be equal to a byte of a
+    /// multi-byte UTF-8 sequence (those have the high bit set); a plain byte
+    /// scan with ASCII case folding is therefore exact.
+    private static func contains(_ needle: [UInt8], in haystack: UnsafeBufferPointer<UInt8>) -> Bool {
+        let needleCount = needle.count
+        let haystackCount = haystack.count
+        if needleCount == 0 { return true }
+        if haystackCount < needleCount { return false }
+        let first = needle[0]
+        let limit = haystackCount - needleCount
+        var start = 0
+        while start <= limit {
+            var byte = haystack[start]
+            if byte >= 65 && byte <= 90 { byte += 32 }
+            if byte == first {
+                var offset = 1
+                while offset < needleCount {
+                    var candidate = haystack[start + offset]
+                    if candidate >= 65 && candidate <= 90 { candidate += 32 }
+                    if candidate != needle[offset] { break }
+                    offset += 1
+                }
+                if offset == needleCount { return true }
+            }
+            start += 1
+        }
+        return false
+    }
+
+    private static func contains(_ needle: [UInt8], in haystack: [UInt8]) -> Bool {
+        haystack.withUnsafeBufferPointer { contains(needle, in: $0) }
     }
 }

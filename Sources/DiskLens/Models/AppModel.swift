@@ -47,7 +47,7 @@ final class AppModel: ObservableObject {
     private var scanActivity: NSObjectProtocol?
     private var toastWorkItem: DispatchWorkItem?
     private var cachedLargestFiles: (version: Int, folderID: Int, items: [FileNode])?
-    private var cachedSearch: (version: Int, query: String, items: [FileNode])?
+    private var cachedSearch: (version: Int, folderID: Int, query: String, items: [FileNode])?
     private var activeScanIsVolume: Bool = false
 
     /// Automation options parsed from the environment at launch.
@@ -464,17 +464,20 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Search hits for the current query. SwiftUI re-evaluates view bodies
-    /// often (hover, selection, window resize), so the full-tree scan is cached
-    /// per data version and query instead of walking every node each time.
-    var searchResults: [FileNode] {
+    /// Search hits for the current query inside `folder` (the folder shown in
+    /// the breadcrumb; `nil` falls back to the scan root). SwiftUI re-evaluates
+    /// view bodies often (hover, selection, window resize), so the subtree
+    /// search is cached per data version, folder and query.
+    func searchResults(in folder: FileNode?) -> [FileNode] {
         guard let result = scanResult else { return [] }
+        let target = folder ?? result.root
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let cached = cachedSearch, cached.version == dataVersion, cached.query == query {
+        if let cached = cachedSearch, cached.version == dataVersion,
+           cached.folderID == target.id, cached.query == query {
             return cached.items
         }
-        let items = result.search(query, limit: 120)
-        cachedSearch = (dataVersion, query, items)
+        let items = result.search(query, in: target, limit: 120)
+        cachedSearch = (dataVersion, target.id, query, items)
         return items
     }
 

@@ -376,6 +376,63 @@ final class DiskLensKitTests: XCTestCase {
         XCTAssertTrue(result.largestFiles(in: result.root, limit: 0).isEmpty)
     }
 
+    func testSearchIsScopedToFolder() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("disklens-search-\(UUID().uuidString)", isDirectory: true)
+        let fm = FileManager.default
+        let album = root.appendingPathComponent("album", isDirectory: true)
+        let nested = album.appendingPathComponent("nested", isDirectory: true)
+        let chinese = root.appendingPathComponent("子目录", isDirectory: true)
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        try fm.createDirectory(at: chinese, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        try Data(count: 20_480).write(to: root.appendingPathComponent("Photo.PNG"))
+        try Data(count: 12_288).write(to: root.appendingPathComponent("photo-copy.png"))
+        try Data(count: 24_576).write(to: root.appendingPathComponent("报告-2026.pdf"))
+        try Data(count: 4_096).write(to: root.appendingPathComponent("other.txt"))
+        try Data(count: 3_072).write(to: root.appendingPathComponent("café.txt"))
+        try Data(count: 3_072).write(to: root.appendingPathComponent("cafe.txt"))
+        try Data(count: 8_192).write(to: album.appendingPathComponent("photo-small.png"))
+        try Data(count: 16_384).write(to: nested.appendingPathComponent("PHOTO-RAW.dng"))
+        try Data(count: 10_240).write(to: chinese.appendingPathComponent("报告备份.pdf"))
+
+        let result = try scanSync(root.path)
+        let albumNode = try XCTUnwrap(result.node(atPath: album.path))
+        let nestedNode = try XCTUnwrap(result.node(atPath: nested.path))
+        let chineseNode = try XCTUnwrap(result.node(atPath: chinese.path))
+        let photoFile = try XCTUnwrap(result.node(atPath: root.appendingPathComponent("Photo.PNG").path))
+
+        XCTAssertEqual(result.search("photo").map { $0.name }, ["Photo.PNG", "PHOTO-RAW.dng", "photo-copy.png", "photo-small.png"])
+        XCTAssertEqual(result.search("PHOTO", limit: 2).map { $0.name }, ["Photo.PNG", "PHOTO-RAW.dng"])
+        XCTAssertEqual(result.search("photo", in: result.root).map { $0.id }, result.search("photo").map { $0.id })
+
+        XCTAssertEqual(result.search("photo", in: albumNode).map { $0.name }, ["PHOTO-RAW.dng", "photo-small.png"])
+        XCTAssertEqual(result.search("PHOTO", in: albumNode).map { $0.name }, ["PHOTO-RAW.dng", "photo-small.png"])
+        XCTAssertEqual(result.search("photo", in: nestedNode).map { $0.name }, ["PHOTO-RAW.dng"])
+        XCTAssertTrue(result.search("album", in: albumNode).isEmpty)
+        XCTAssertEqual(result.search("album", in: result.root).map { $0.name }, ["album"])
+        XCTAssertEqual(result.search("photo", in: albumNode, limit: 1).map { $0.name }, ["PHOTO-RAW.dng"])
+
+        XCTAssertEqual(result.search("报告").map { $0.name }, ["报告-2026.pdf", "报告备份.pdf"])
+        XCTAssertEqual(result.search("报告", in: chineseNode).map { $0.name }, ["报告备份.pdf"])
+        XCTAssertTrue(result.search("报告", in: albumNode).isEmpty)
+        XCTAssertEqual(Set(result.search("café").map { $0.name }), Set(["café.txt", "cafe.txt"]))
+        XCTAssertTrue(result.search("café", in: albumNode).isEmpty)
+
+        XCTAssertTrue(result.search("   ", in: albumNode).isEmpty)
+        XCTAssertTrue(result.search("photo", in: albumNode, limit: 0).isEmpty)
+        XCTAssertTrue(result.search("photo", in: photoFile).isEmpty)
+
+        let other = try scanSync(root.path)
+        XCTAssertTrue(other.search("photo", in: albumNode).isEmpty, "folder from another result is rejected")
+        XCTAssertEqual(other.search("photo", in: other.root).count, 4)
+
+        XCTAssertTrue(result.remove(albumNode))
+        XCTAssertTrue(result.search("photo", in: albumNode).isEmpty)
+        XCTAssertEqual(result.search("photo").map { $0.name }, ["Photo.PNG", "photo-copy.png"])
+    }
+
     func testScanningMissingPathFailsGracefully() {
         let expectation = expectation(description: "start should fail")
         let task = DiskScanTask.start(rootPath: "/path/that/does/not/exist", displayName: "x", progress: { _ in }) { result in

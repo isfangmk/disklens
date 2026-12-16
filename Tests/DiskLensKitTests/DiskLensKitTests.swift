@@ -293,6 +293,27 @@ final class DiskLensKitTests: XCTestCase {
         XCTAssertEqual(result.root.children.count, 6)
     }
 
+    func testLargestFilesAreScopedToFolder() throws {
+        let root = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = try scanSync(root.path, options: ScanOptions(skipPaths: [root.appendingPathComponent("skipDir").path]))
+        let sub = try XCTUnwrap(result.root.children.first { $0.name == "sub" })
+        let deep = try XCTUnwrap(sub.children.first { $0.name == "deep" })
+        let a = try XCTUnwrap(result.root.children.first { $0.name == "a.bin" })
+
+        XCTAssertEqual(result.largestFiles(in: sub).map { $0.name }, ["b.bin", "c.bin"])
+        XCTAssertEqual(result.largestFiles(in: sub, limit: 1).map { $0.name }, ["b.bin"])
+        XCTAssertEqual(result.largestFiles(in: deep).map { $0.name }, ["c.bin"])
+        XCTAssertTrue(result.largestFiles(in: a).isEmpty)
+        XCTAssertTrue(result.largestFiles(in: sub, limit: 0).isEmpty)
+        XCTAssertEqual(result.largestFiles(in: result.root).map { $0.name }, result.largestFiles().map { $0.name })
+        XCTAssertFalse(result.largestFiles(includeHidden: false).contains { $0.name == ".hidden" })
+
+        XCTAssertTrue(result.remove(sub))
+        XCTAssertTrue(result.largestFiles(in: sub).isEmpty)
+        XCTAssertFalse(result.largestFiles().contains { $0.name == "b.bin" || $0.name == "c.bin" })
+    }
+
     func testScanningMissingPathFailsGracefully() {
         let expectation = expectation(description: "start should fail")
         let task = DiskScanTask.start(rootPath: "/path/that/does/not/exist", displayName: "x", progress: { _ in }) { result in

@@ -4,9 +4,13 @@ import DiskLensKit
 
 // MARK: - Window configuration
 
-/// Reaches through to the hosting NSWindow so we can make the title bar fully
-/// transparent, keep the traffic lights floating over our custom chrome and
-/// allow dragging the window from any empty background area.
+/// Reaches through to the hosting NSWindow so the title bar stays hidden while
+/// the standard traffic-light buttons remain visible over our custom chrome,
+/// and so the window can be dragged from any empty background area.
+///
+/// The window must stay opaque: making it non-opaque with a clear background
+/// causes AppKit to drop the titlebar buttons from the rendered window (they
+/// still exist in the accessibility tree, but are invisible).
 struct WindowAccessor: NSViewRepresentable {
     final class ConfigView: NSView {
         override func viewDidMoveToWindow() {
@@ -17,8 +21,6 @@ struct WindowAccessor: NSViewRepresentable {
             window.titlebarAppearsTransparent = true
             window.styleMask.insert(.fullSizeContentView)
             window.isMovableByWindowBackground = true
-            window.isOpaque = false
-            window.backgroundColor = .clear
             window.minSize = NSSize(width: 1180, height: 760)
             window.tabbingMode = .disallowed
             window.collectionBehavior.insert(.fullScreenPrimary)

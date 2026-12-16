@@ -66,14 +66,29 @@ public final class ScanResult {
         return cursor
     }
 
-    /// All live, non-directory nodes sorted by allocated size (descending).
+    /// All live, non-directory nodes in the whole scan sorted by allocated
+    /// size (descending).
     public func largestFiles(limit: Int = 100, includeHidden: Bool = true) -> [FileNode] {
+        largestFiles(in: root, limit: limit, includeHidden: includeHidden)
+    }
+
+    /// The largest live files inside `folder` (recursively), sorted by
+    /// allocated size descending. Only files in the subtree are considered, so
+    /// the result follows the folder the user is currently looking at. Passing
+    /// the scan root yields the global top list.
+    public func largestFiles(in folder: FileNode, limit: Int = 100, includeHidden: Bool = true) -> [FileNode] {
+        guard limit > 0, folder.isDirectory, !folder.isRemoved else { return [] }
         var files: [FileNode] = []
         files.reserveCapacity(min(limit * 4, 2048))
-        for case let node? in nodes {
-            if node.isRemoved || node.isDirectory || node.size == 0 { continue }
-            if !includeHidden && node.isHidden { continue }
-            files.append(node)
+        var stack: [FileNode] = [folder]
+        while let current = stack.popLast() {
+            for child in current.children where !child.isRemoved {
+                if child.isDirectory {
+                    stack.append(child)
+                } else if child.size > 0 && (includeHidden || !child.isHidden) {
+                    files.append(child)
+                }
+            }
         }
         files.sort { lhs, rhs in
             if lhs.size != rhs.size { return lhs.size > rhs.size }

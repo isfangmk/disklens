@@ -46,7 +46,7 @@ final class AppModel: ObservableObject {
     /// Keeps the process from being napped / throttled while a scan runs.
     private var scanActivity: NSObjectProtocol?
     private var toastWorkItem: DispatchWorkItem?
-    private var cachedLargestFiles: (version: Int, items: [FileNode])?
+    private var cachedLargestFiles: (version: Int, folderID: Int, items: [FileNode])?
     private var cachedSearch: (version: Int, query: String, items: [FileNode])?
     private var activeScanIsVolume: Bool = false
 
@@ -478,13 +478,21 @@ final class AppModel: ObservableObject {
         return items
     }
 
+    /// Largest files in the whole scan (used by the overview insights).
     func largestFiles() -> [FileNode] {
+        largestFiles(in: scanResult?.root)
+    }
+
+    /// Largest files inside `folder` (the folder currently shown in the
+    /// breadcrumb). Passing `nil` falls back to the scan root.
+    func largestFiles(in folder: FileNode?, limit: Int = 100) -> [FileNode] {
         guard let result = scanResult else { return [] }
-        if let cached = cachedLargestFiles, cached.version == dataVersion {
+        let target = folder ?? result.root
+        if let cached = cachedLargestFiles, cached.version == dataVersion, cached.folderID == target.id {
             return cached.items
         }
-        let items = result.largestFiles(limit: 100)
-        cachedLargestFiles = (dataVersion, items)
+        let items = result.largestFiles(in: target, limit: limit)
+        cachedLargestFiles = (dataVersion, target.id, items)
         return items
     }
 

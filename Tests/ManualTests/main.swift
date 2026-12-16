@@ -219,6 +219,16 @@ do {
         check(result.node(id: node.id) === node, "lookup table id \(node.id)")
     }
 
+    // Largest files can be scoped to any folder; the scan root is the global list.
+    checkEqual(result.largestFiles(in: sub).map { $0.name }, ["b.bin", "c.bin"], "largest files inside sub")
+    checkEqual(result.largestFiles(in: sub, limit: 1).map { $0.name }, ["b.bin"], "limit applies inside folder")
+    checkEqual(result.largestFiles(in: deep).map { $0.name }, ["c.bin"], "largest files inside deep")
+    check(result.largestFiles(in: a).isEmpty, "file as scope yields no files")
+    check(result.largestFiles(in: sub, limit: 0).isEmpty, "zero limit yields no files")
+    checkEqual(result.largestFiles(in: result.root).map { $0.name }, result.largestFiles().map { $0.name }, "root scope equals global list")
+    check(!result.largestFiles(includeHidden: false).contains { $0.name == ".hidden" }, "hidden files can be excluded")
+    check(result.largestFiles(in: sub).allSatisfy { !$0.isDirectory && $0.size > 0 && $0.parent === sub || $0.parent?.parent === sub }, "scoped files come from the subtree")
+
     // Removal updates ancestors and queries.
     let beforeAllocated = result.root.allocatedSize
     let beforeFiles = result.root.fileCount
@@ -236,6 +246,8 @@ do {
     check(!result.search("b.bin").contains { $0 === sub }, "search skips removed")
     check(!result.largestFiles(limit: 10).contains { $0 === deep }, "largestFiles skips removed")
     check(!result.remove(sub), "can't remove twice")
+    check(result.largestFiles(in: sub).isEmpty, "removed subtree has no largest files")
+    check(!result.largestFiles().contains { $0.name == "b.bin" || $0.name == "c.bin" }, "removed files leave the scoped root list")
 
     // Layouts on the scan result (fresh result, same skip option).
     guard let fresh = scanSync(root.path, options: ScanOptions(skipPaths: [skip])) else { exit(1) }

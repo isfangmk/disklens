@@ -353,7 +353,8 @@ struct FileListRow: View {
 
 struct LargeFilesView: View {
     let items: [FileNode]
-    let totalAllocated: UInt64
+    /// Folder the list is scoped to (the current breadcrumb location).
+    let folder: FileNode
     let selectedNodeID: Int?
     let dataVersion: Int
     var onSelect: (FileNode) -> Void
@@ -384,10 +385,11 @@ struct LargeFilesView: View {
                     .foregroundColor(theme.textPrimary)
                 Spacer(minLength: 8)
                 if !list.isEmpty {
-                    Text("合计 \(ByteFormat.string(totalBytes)) · 占已分析空间 \(PercentageFormat.string(Double(totalBytes) / Double(max(totalAllocated, 1))))")
+                    Text("合计 \(ByteFormat.string(totalBytes)) · 占当前文件夹 \(PercentageFormat.string(Double(totalBytes) / Double(max(folder.size, 1))))")
                         .font(.system(size: 11.5, weight: .medium, design: .rounded))
                         .foregroundColor(theme.textSecondary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
             }
             .padding(.horizontal, 16)
@@ -397,7 +399,7 @@ struct LargeFilesView: View {
             if list.isEmpty {
                 ChartEmptyState(symbol: "doc.text.magnifyingglass",
                                 title: "没有发现大文件",
-                                message: "扫描范围内没有占用磁盘空间的文件。")
+                                message: "当前文件夹中没有占用磁盘空间的文件。")
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 0) {
@@ -405,7 +407,7 @@ struct LargeFilesView: View {
                             LargeFileRow(rank: index + 1,
                                          node: node,
                                          relativeShare: Double(node.size) / Double(largest),
-                                         totalShare: Double(node.size) / Double(max(totalAllocated, 1)),
+                                         totalShare: Double(node.size) / Double(max(folder.size, 1)),
                                          isSelected: selectedNodeID == node.id,
                                          isHovered: hoveredID == node.id,
                                          onHover: { inside in

@@ -179,6 +179,12 @@ derived from the parent chain when needed.
     so the item count stays bounded (the app requests depth 4, at most 1100
     items).
 
+`ScanResult.largestFiles(in:limit:includeHidden:)` walks a folder's subtree
+iteratively and returns its largest live files by allocated size;
+`largestFiles(limit:includeHidden:)` is the same query scoped to the scan
+root. The "Large files" view uses the folder-scoped variant with the folder in
+the breadcrumb, so its list, totals and percentages follow navigation.
+
 **Sunburst (`SunburstLayoutEngine`)**
 
 - Angles are radians measured clockwise from 12 o'clock in `[0, 2π]`.
@@ -211,8 +217,9 @@ One `ObservableObject` owns everything user-visible:
 | Feedback | `toast`, `pendingDelete`, `isDropTargeted` |
 
 - `dataVersion` increments whenever the scan result changes (new scan or a
-  removal). Derived caches — layout caches, `largestFiles()`, `searchResults`
-  — key on it, so no view has to observe deep tree mutations.
+  removal). Derived caches — layout caches, `largestFiles(in:)`,
+  `searchResults` — key on it (the large-file cache also keys on the folder
+  id), so no view has to observe deep tree mutations.
 - `startScan` increments a generation counter before cancelling the previous
   task; callbacks carrying a stale generation are ignored. This makes the
   progress/completion callbacks from cancelled or replaced scans harmless.

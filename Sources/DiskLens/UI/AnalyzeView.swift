@@ -391,8 +391,8 @@ struct AnalyzeView: View {
                          onDelete: { model.requestDelete($0) })
                 .id("list-\(folder.id)")
         case .largeFiles:
-            LargeFilesView(items: model.largestFiles(),
-                           totalAllocated: result.totalAllocated,
+            LargeFilesView(items: model.largestFiles(in: folder),
+                           folder: folder,
                            selectedNodeID: model.selectedNodeID,
                            dataVersion: model.dataVersion,
                            onSelect: { node in model.select(node) },

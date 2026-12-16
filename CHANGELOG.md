@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The "Large files" view is now scoped to the folder in the breadcrumb
+  (recursively) instead of always listing the whole scan; the total and
+  per-row percentages are relative to that folder. At the scan root it still
+  shows the global top 100.
+
+### Fixed
+
+- Switching to the "Large files" view no longer freezes the UI for several
+  seconds. Top-K selection now uses a bounded min-heap (larger size first,
+  localized-name tie-break) instead of collecting and sorting every file in
+  the subtree: the whole-disk top 100 drops from ~7.8 s to ~12 ms.
+- The standard close / minimize / zoom buttons are visible again in the
+  top-left corner of the window. The window was made non-opaque with a clear
+  background, which made AppKit drop the titlebar buttons from the rendered
+  window.
+- Removed the duplicate "copy path" icon button next to "Reveal in Finder" in
+  the inspector; the copy button in the path box remains.
+
 ## [1.0.0] - 2026-12-16
 
 ### Added

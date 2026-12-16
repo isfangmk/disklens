@@ -241,14 +241,10 @@ struct InspectorView: View {
                 }
                 .help("在分析视图中打开这个文件夹")
             }
-            HStack(spacing: 8) {
-                ActionButton(title: "在访达中显示", symbol: "arrow.up.forward.square", style: .secondary, compact: true, fillWidth: true) {
-                    onReveal(node)
-                }
-                IconButton(symbol: "doc.on.doc", size: 30, iconSize: 11.5, help: "复制路径") {
-                    onCopyPath(node)
-                }
+            ActionButton(title: "在访达中显示", symbol: "arrow.up.forward.square", style: .secondary, compact: true, fillWidth: true) {
+                onReveal(node)
             }
+            .help("在访达中显示")
             Button {
                 onDelete(node)
             } label: {

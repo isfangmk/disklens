@@ -1,57 +1,36 @@
-# Changelog
+# 更新日志
 
-All notable changes to this project are documented in this file.
+本项目的所有重要变更都记录在此文件中。
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。发布说明直接取自本文档对应版本的条目。
 
-## [Unreleased]
+## [未发布]
 
 ## [1.0.0] - 2026-12-16
 
-### Added
+### 新增
 
-- Native macOS disk usage analyzer (macOS 13+, SwiftUI + AppKit) with a
-  concurrent C scan engine built on `getattrlistbulk(2)`.
-- Analysis views: nested squarified treemap, sunburst chart (4 rings with
-  callouts), sortable file list, and the 100 largest files of the current
-  folder.
-- Overview dashboard with live volume capacity ring, scan-aware breakdown
-  legend, quick locations, recent scans and insights.
-- Global search across the whole scan result, ranked by size.
-- Inspector with size breakdown, largest children, reveal in Finder, copy
-  path, and move-to-Trash with an explicit confirmation alert and undo hint.
-- Drag & drop folders onto the window, folder picker, breadcrumb navigation,
-  right-click menus and keyboard shortcuts.
-- Dark, light and system appearance with a shared semantic theme.
-- Programmatic app icon generation (`scripts/make_icon.sh`).
-- One-step Command Line Tools-only build (`scripts/build_app.sh`, optional
-  DMG and `/Applications` install) and a standalone test harness
-  (`scripts/test_kit.sh`).
-- Tag-driven release automation (`.github/workflows/release.yml`): pushing a
-  `v*` tag runs the tests, builds and verifies the app, publishes the DMG,
-  a zipped app bundle and `SHA256SUMS.txt` to a GitHub Release using the
-  matching `CHANGELOG.md` section as release notes.
+- 原生 macOS 磁盘空间分析应用（macOS 13+，SwiftUI + AppKit），底层为基于 `getattrlistbulk(2)` 的 C11 并发扫描引擎。
+- 分析视图：嵌套矩形树图、旭日图（4 层同心环与引导标签）、可排序列表，以及当前文件夹占用最大的 100 个文件。
+- 概览仪表盘：宗卷实时容量环、扫描后的占用构成图例、快速位置、最近扫描与磁盘洞察。
+- 全局搜索：在当前扫描结果中按名称检索并按占用从大到小排序，最多显示前 120 项。
+- 检视器：占用与逻辑大小、占用最大的子项列表、在访达中显示、复制路径，以及带二次确认和可恢复提示的「移到废纸篓」。
+- 支持拖放文件夹到窗口、文件夹选择器、面包屑导航、右键菜单与键盘快捷键。
+- 深色、浅色、跟随系统三套外观，共享统一的语义化主题令牌。
+- 程序化生成应用图标（`scripts/make_icon.sh`）。
+- 仅依赖 Command Line Tools 的一键构建（`scripts/build_app.sh`，支持生成 DMG 与安装到 `/Applications`），以及独立测试套件（`scripts/test_kit.sh`）。
+- 标签驱动的发布自动化（`.github/workflows/release.yml`）：推送 `v*` 标签后自动运行测试、构建并校验应用，发布 DMG、应用包 ZIP 与 `SHA256SUMS.txt`，并以本文档对应版本的中文条目作为发布说明。
 
-### Changed
+### 变更
 
-- The "Large files" view is scoped to the folder in the breadcrumb
-  (recursively) instead of always listing the whole scan; the total and
-  per-row percentages are relative to that folder. At the scan root it still
-  shows the global top 100.
+- 「大文件」视图改为按面包屑所在文件夹（递归包含子文件夹）统计，不再总是列出整个扫描结果；合计与每行占比均以当前文件夹为分母。位于扫描根目录时仍显示全盘前 100。
 
-### Fixed
+### 修复
 
-- Switching to the "Large files" view no longer freezes the UI for several
-  seconds. Top-K selection now uses a bounded min-heap (larger size first,
-  localized-name tie-break) instead of collecting and sorting every file in
-  the subtree: the whole-disk top 100 drops from ~7.8 s to ~12 ms.
-- The standard close / minimize / zoom buttons are visible again in the
-  top-left corner of the window. The window was made non-opaque with a clear
-  background, which made AppKit drop the titlebar buttons from the rendered
-  window.
-- Removed the duplicate "copy path" icon button next to "Reveal in Finder" in
-  the inspector; the copy button in the path box remains.
+- 切换到「大文件」视图不再卡顿数秒。Top-K 选取改用有界最小堆（先比已分配大小，再按本地化名称排序），不再收集并排序子树中的全部文件：全盘前 100 的耗时从约 7.8 秒降到约 12 毫秒。
+- 左上角恢复显示标准的关闭 / 最小化 / 缩放三个窗口按钮。此前窗口被设为非不透明并使用透明背景，导致 AppKit 在渲染时丢弃了标题栏按钮。
+- 移除检视器中「在访达中显示」旁重复的「复制路径」图标按钮；路径框内的复制按钮保留。
 
-[Unreleased]: https://github.com/isfangmk/disklens/compare/v1.0.0...HEAD
+[未发布]: https://github.com/isfangmk/disklens/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/isfangmk/disklens/releases/tag/v1.0.0

@@ -97,9 +97,12 @@ short:
 Releases are cut from `main` and published automatically from a tag:
 
 1. Bump `VERSION` (used by `scripts/build_app.sh` for the app bundle and DMG
-   name) and move the `[Unreleased]` notes in `CHANGELOG.md` into a new
+   name) and move the `[未发布]` notes in `CHANGELOG.md` into a new
    `## [x.y.z] - YYYY-MM-DD` section. Add the matching link definitions at the
-   bottom of the changelog.
+   bottom of the changelog. **Write changelog entries in Chinese**: the
+   matching section is published verbatim as the GitHub Release notes, followed
+   by `docs/release-footer.md` (download and install hints, `@VERSION@` is
+   replaced).
 2. Merge the release preparation to `main` and wait for CI to pass.
 3. Tag the commit and push the tag:
 
@@ -112,8 +115,9 @@ Releases are cut from `main` and published automatically from a tag:
    runs the test suite, builds the app and DMG, verifies the signature and
    image, packs the zipped app, writes `SHA256SUMS.txt`, and publishes a
    GitHub Release titled `DiskLens <version>` with `scripts/release_notes.sh`
-   output (the changelog section) as release notes. Tags with a hyphen
-   (for example `v1.1.0-beta.1`) are published as pre-releases.
+   output (Chinese changelog section + `docs/release-footer.md`) as release
+   notes. Tags with a hyphen (for example `v1.1.0-beta.1`) are published as
+   pre-releases.
 
 Preview the release notes locally with `./scripts/release_notes.sh 1.0.0`.
 

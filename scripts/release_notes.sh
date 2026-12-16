@@ -1,7 +1,9 @@
 #!/bin/bash
-# Prints the CHANGELOG.md section for a version (for example `1.0.0`) so it
-# can be used as GitHub Release notes. Exits non-zero when the section is
-# missing or empty.
+# Prints the complete GitHub Release notes for a version:
+#   1. the `## [<version>]` section of CHANGELOG.md (Chinese, written by hand)
+#   2. docs/release-footer.md (download / install hints, @VERSION@ filled in)
+#
+# Exits non-zero when the changelog section is missing or empty.
 #
 #   ./scripts/release_notes.sh            # version from the VERSION file
 #   ./scripts/release_notes.sh 1.0.0
@@ -26,3 +28,9 @@ if [ -z "${output//[[:space:]]/}" ]; then
     exit 1
 fi
 printf '%s\n' "$output"
+
+FOOTER="$ROOT/docs/release-footer.md"
+if [ -f "$FOOTER" ]; then
+    printf '\n'
+    sed "s/@VERSION@/${VERSION}/g" "$FOOTER"
+fi

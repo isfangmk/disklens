@@ -458,6 +458,76 @@ do {
     checkEqual(result.largestFiles(in: result.root, limit: 0).count, 0, "zero limit")
 }
 
+// MARK: - Scoped search
+
+section("Scoped search")
+do {
+    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("disklens-search-\(UUID().uuidString)", isDirectory: true)
+    let fm = FileManager.default
+    let album = root.appendingPathComponent("album", isDirectory: true)
+    let nested = album.appendingPathComponent("nested", isDirectory: true)
+    let chinese = root.appendingPathComponent("子目录", isDirectory: true)
+    try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+    try fm.createDirectory(at: chinese, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    try Data(count: 20_480).write(to: root.appendingPathComponent("Photo.PNG"))
+    try Data(count: 12_288).write(to: root.appendingPathComponent("photo-copy.png"))
+    try Data(count: 24_576).write(to: root.appendingPathComponent("报告-2026.pdf"))
+    try Data(count: 4_096).write(to: root.appendingPathComponent("other.txt"))
+    try Data(count: 3_072).write(to: root.appendingPathComponent("café.txt"))
+    try Data(count: 3_072).write(to: root.appendingPathComponent("cafe.txt"))
+    try Data(count: 8_192).write(to: album.appendingPathComponent("photo-small.png"))
+    try Data(count: 16_384).write(to: nested.appendingPathComponent("PHOTO-RAW.dng"))
+    try Data(count: 10_240).write(to: chinese.appendingPathComponent("报告备份.pdf"))
+
+    guard let result = scanSync(root.path),
+          let albumNode = result.node(atPath: album.path),
+          let nestedNode = result.node(atPath: nested.path),
+          let chineseNode = result.node(atPath: chinese.path),
+          let photoFile = result.node(atPath: root.appendingPathComponent("Photo.PNG").path) else {
+        print("  ✗ search fixture scan failed")
+        exit(1)
+    }
+
+    // Global scope (scan root) is case-insensitive and ordered by size descending.
+    checkEqual(result.search("photo").map { $0.name }, ["Photo.PNG", "PHOTO-RAW.dng", "photo-copy.png", "photo-small.png"], "global search order")
+    checkEqual(result.search("PHOTO", limit: 2).map { $0.name }, ["Photo.PNG", "PHOTO-RAW.dng"], "global search honors limit")
+    checkEqual(result.search("photo", in: result.root).map { $0.id }, result.search("photo").map { $0.id }, "root scope equals global search")
+
+    // Breadcrumb scope: only descendants of the folder are searched.
+    checkEqual(result.search("photo", in: albumNode).map { $0.name }, ["PHOTO-RAW.dng", "photo-small.png"], "album scope")
+    checkEqual(result.search("PHOTO", in: albumNode).map { $0.name }, ["PHOTO-RAW.dng", "photo-small.png"], "ASCII query is case-insensitive in scope")
+    checkEqual(result.search("photo", in: nestedNode).map { $0.name }, ["PHOTO-RAW.dng"], "nested scope")
+    check(result.search("album", in: albumNode).isEmpty, "scope folder itself is never a hit")
+    checkEqual(result.search("album", in: result.root).map { $0.name }, ["album"], "child folder matches from its parent scope")
+    checkEqual(result.search("photo", in: albumNode, limit: 1).map { $0.name }, ["PHOTO-RAW.dng"], "scoped limit")
+
+    // Non-ASCII queries use Foundation's case/diacritic-insensitive matching.
+    checkEqual(result.search("报告").map { $0.name }, ["报告-2026.pdf", "报告备份.pdf"], "CJK query global order")
+    checkEqual(result.search("报告", in: chineseNode).map { $0.name }, ["报告备份.pdf"], "CJK query scoped")
+    check(result.search("报告", in: albumNode).isEmpty, "CJK query with no hits in scope")
+    checkEqual(Set(result.search("café").map { $0.name }), Set(["café.txt", "cafe.txt"]), "diacritic-insensitive query")
+    check(result.search("café", in: albumNode).isEmpty, "diacritic query scoped")
+
+    // Degenerate inputs.
+    check(result.search("   ", in: albumNode).isEmpty, "blank query")
+    check(result.search("photo", in: albumNode, limit: 0).isEmpty, "zero limit")
+    check(result.search("photo", in: photoFile).isEmpty, "file as scope yields no hits")
+    check(result.search("photo", in: nestedNode).allSatisfy { $0 !== nestedNode }, "scope folder excluded")
+    if let otherResult = scanSync(root.path) {
+        check(otherResult.search("photo", in: albumNode).isEmpty, "folder from another result is rejected")
+        checkEqual(otherResult.search("photo", in: otherResult.root).count, 4, "other result still searches its own tree")
+    }
+
+    // Removed subtrees disappear from scoped and global searches.
+    check(result.remove(albumNode), "remove album")
+    check(result.search("photo", in: albumNode).isEmpty, "removed scope folder yields no hits")
+    checkEqual(result.search("photo").map { $0.name }, ["Photo.PNG", "photo-copy.png"], "global search skips removed subtree")
+    checkEqual(result.search("photo", in: result.root).map { $0.name }, ["Photo.PNG", "photo-copy.png"], "root-scoped search skips removed subtree")
+}
+
 // MARK: - Cancellation & lifecycle
 
 section("Cancellation & task lifecycle")

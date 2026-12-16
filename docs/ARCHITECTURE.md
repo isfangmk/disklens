@@ -179,6 +179,15 @@ derived from the parent chain when needed.
     so the item count stays bounded (the app requests depth 4, at most 1100
     items).
 
+`ScanResult.search(_:in:limit:)` works the same way for names: it searches
+only live descendants of the folder in the breadcrumb (the scan root means
+the whole result), keeps the best `limit` hits in the same bounded heap and
+returns them by size. `AppModel.searchResults(in:)` passes the current folder.
+Plain ASCII queries take a fast UTF-8 path that folds ASCII letters in place;
+queries with non-ASCII characters fall back to Foundation's case- and
+diacritic-insensitive search. A whole-disk search over ~920k entries takes
+roughly 10–30 ms per keystroke.
+
 `ScanResult.largestFiles(in:limit:includeHidden:)` walks a folder's subtree
 iteratively and returns its largest live files by allocated size;
 `largestFiles(limit:includeHidden:)` is the same query scoped to the scan
@@ -234,8 +243,9 @@ One `ObservableObject` owns everything user-visible:
   progress/completion callbacks from cancelled or replaced scans harmless.
 - While a scan runs the model holds a `ProcessInfo` activity
   (`userInitiated`, no idle sleep) and releases it in `finishScan`.
-- Search results are memoized per `(dataVersion, trimmed query)` because view
-  bodies re-evaluate on hover, selection and resize.
+- Search and large-file results are memoized per `(dataVersion, folderID,
+  trimmed query)` because view bodies re-evaluate on hover, selection and
+  resize; navigating to another folder re-scopes the active search.
 - `finishScan` routes to the analysis view on success; on cancellation it
   returns to the route the user came from, keeping any earlier result.
 
@@ -277,7 +287,9 @@ defense.
 - `ScanningView` shows live counters and the current path from `ScanProgress`.
 - `AnalyzeView` owns the breadcrumb / view switcher / search field row, the
   summary bar, the content card, the inspector, the search overlay and the
-  hover tooltip. Charts and the file list are plain SwiftUI views over the
+  hover tooltip. The search overlay is scoped to the breadcrumb folder: its
+  subtitle names that folder, row paths are relative to it, and row
+  percentages use the folder's size. Charts and the file list are plain SwiftUI views over the
   current folder node.
 - `TreemapView` / `SunburstView` draw on `Canvas` and receive mouse events via
   `MouseArea` (`NSViewRepresentable` wrapping a flipped `NSView` with a

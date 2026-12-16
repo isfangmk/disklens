@@ -68,6 +68,8 @@ jobs:
             "dist/SHA256SUMS.txt"
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
+            # Re-run for an existing release: refresh notes and assets.
+            gh release edit "$TAG" --title "DiskLens ${VERSION}" --notes-file "$NOTES"
             gh release upload "$TAG" "${FILES[@]}" --clobber
           elif [[ "$TAG" == *-* ]]; then
             gh release create "$TAG" "${FILES[@]}" --verify-tag --prerelease \

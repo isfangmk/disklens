@@ -26,6 +26,9 @@ jobs:
       - name: Run engine and kit tests
         run: ./scripts/test_kit.sh
 
+      - name: Run XCTest suite
+        run: swift test
+
       - name: Build, sign (ad-hoc) and verify the app bundle
         run: |
           ./scripts/build_app.sh

@@ -1,6 +1,141 @@
 import Foundation
 import CoreGraphics
+import Darwin
 import DiskLensKit
+
+let fixtureModificationDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+func setModificationTime(_ path: String, to date: Date) {
+    let seconds = Int(date.timeIntervalSince1970)
+    let times = [timeval(tv_sec: seconds, tv_usec: 0), timeval(tv_sec: seconds, tv_usec: 0)]
+    times.withUnsafeBufferPointer { buffer in
+        _ = utimes(path, buffer.baseAddress)
+    }
+}
+
+func calendarDate(_ year: Int, _ month: Int, _ day: Int) -> Date {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .current
+    return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+}
+
+/// Builds a synthetic scan result in memory for testing library rules without
+/// touching the filesystem.
+final class SyntheticTreeBuilder {
+    let rootURL: URL
+    let root: FileNode
+    private(set) var nodes: [FileNode?] = []
+    private var nextID = 1
+
+    init(path: String) {
+        let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        rootURL = url
+        root = FileNode(id: 0, name: url.lastPathComponent.isEmpty ? "home" : url.lastPathComponent,
+                        flags: FileNodeFlags.directory, errorCode: 0, depth: 0,
+                        logicalSize: 0, allocatedSize: 0, fileCount: 0,
+                        ownLogicalSize: 0, ownAllocatedSize: 0,
+                        parent: nil, rootURL: url)
+        nodes = [root]
+    }
+
+    private func existingChild(named name: String, of parent: FileNode) -> FileNode? {
+        parent.children.first { $0.name == name }
+    }
+
+    private func addNode(name: String, to parent: FileNode, isDirectory: Bool, size: UInt64, modifiedAt: Date?) -> FileNode {
+        let node = FileNode(id: nextID, name: name,
+                            flags: isDirectory ? FileNodeFlags.directory : 0,
+                            errorCode: 0, depth: parent.depth + 1,
+                            logicalSize: isDirectory ? 0 : size,
+                            allocatedSize: isDirectory ? 0 : size,
+                            fileCount: isDirectory ? 0 : 1,
+                            ownLogicalSize: isDirectory ? 0 : size,
+                            ownAllocatedSize: isDirectory ? 0 : size,
+                            parent: parent, rootURL: nil, modifiedAt: modifiedAt)
+        nextID += 1
+        nodes.append(node)
+        parent.attach(node)
+        if !isDirectory {
+            var ancestor: FileNode? = parent
+            while let current = ancestor {
+                current.logicalSize += size
+                current.allocatedSize += size
+                current.fileCount += 1
+                ancestor = current.parent
+            }
+        }
+        return node
+    }
+
+    @discardableResult
+    func addDirectory(_ path: String) -> FileNode {
+        let parts = path.split(separator: "/").map(String.init)
+        var parent = root
+        for part in parts {
+            if let existing = existingChild(named: part, of: parent) {
+                parent = existing
+            } else {
+                parent = addNode(name: part, to: parent, isDirectory: true, size: 0, modifiedAt: nil)
+            }
+        }
+        return parent
+    }
+
+    @discardableResult
+    func addFile(_ path: String, size: UInt64, modifiedAt: Date? = nil) -> FileNode {
+        let parts = path.split(separator: "/").map(String.init)
+        precondition(!parts.isEmpty, "file path required")
+        var parent = root
+        for dir in parts.dropLast() {
+            if let existing = existingChild(named: dir, of: parent) {
+                parent = existing
+            } else {
+                parent = addNode(name: dir, to: parent, isDirectory: true, size: 0, modifiedAt: nil)
+            }
+        }
+        return addNode(name: parts.last!, to: parent, isDirectory: false, size: size, modifiedAt: modifiedAt)
+    }
+
+    func result(displayName: String = "home") -> ScanResult {
+        ScanResult(root: root, rootURL: rootURL, displayName: displayName, nodes: nodes,
+                   createdAt: Date(), scanDuration: 0, skippedCount: 0,
+                   scannedEntries: nodes.count, directoryCount: 1, volumePath: nil)
+    }
+}
+
+func makeCleanupHome(now: Date) throws -> URL {
+    let home = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("disklens-cleanup-\(UUID().uuidString)", isDirectory: true)
+    let fm = FileManager.default
+    func write(_ relative: String, bytes: Int) throws -> URL {
+        let url = home.appendingPathComponent(relative)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(count: bytes).write(to: url)
+        return url
+    }
+    _ = try write("Library/Developer/Xcode/DerivedData/App-abc/Build/main.o", bytes: 120_000)
+    _ = try write("Library/Developer/Xcode/iOS DeviceSupport/17.0/Symbols/UIKit", bytes: 50_000)
+    _ = try write("Library/Developer/Xcode/watchOS DeviceSupport/10.0/Symbols/WatchKit", bytes: 30_000)
+    _ = try write("Library/Developer/Xcode/Archives/2026/App.xcarchive/Info.plist", bytes: 900_000)
+    _ = try write(".npm/_cacache/content-v2/index", bytes: 40_000)
+    _ = try write("Library/Caches/Homebrew/downloads/bottle.tar.gz", bytes: 60_000)
+    _ = try write("Library/Caches/pip/http/cache.bin", bytes: 20_000)
+    _ = try write("Library/Caches/CocoaPods/Pods/spec.json", bytes: 10_000)
+    _ = try write("Library/Caches/com.example.app/cache.db", bytes: 15_000)
+    _ = try write("Library/Logs/DiagnosticReports/crash.ips", bytes: 12_000)
+    _ = try write("Library/Application Support/Keep/important.db", bytes: 500_000)
+    _ = try write("Library/Application Support/MobileSync/Backup/device/file", bytes: 500_000)
+    let oldBig = try write("Downloads/old-big.dmg", bytes: 101_000_000)
+    let recentBig = try write("Downloads/recent-big.dmg", bytes: 20_000)
+    let oldSmall = try write("Downloads/old-small.zip", bytes: 200)
+    let oldNested = try write("Downloads/nested/old-nested.iso", bytes: 8_000)
+    _ = try write(".Trash/deleted.txt", bytes: 5_000)
+    setModificationTime(oldBig.path, to: now.addingTimeInterval(-200 * 86_400))
+    setModificationTime(recentBig.path, to: now.addingTimeInterval(-86_400))
+    setModificationTime(oldSmall.path, to: now.addingTimeInterval(-200 * 86_400))
+    setModificationTime(oldNested.path, to: now.addingTimeInterval(-200 * 86_400))
+    return home
+}
 
 // Standalone test harness used by scripts/test_kit.sh. It exercises the same
 // behaviours as the XCTest suite and works with a Command Line Tools-only
@@ -92,6 +227,9 @@ func makeFixture() throws -> URL {
     try write(".hidden", bytes: 123, fill: 4)
     try write("skipDir/ignored.bin", bytes: 40_000, fill: 5)
     try fm.createSymbolicLink(atPath: root.appendingPathComponent("link").path, withDestinationPath: "a.bin")
+    setModificationTime(root.appendingPathComponent("a.bin").path, to: fixtureModificationDate)
+    setModificationTime(root.appendingPathComponent("sub").path, to: fixtureModificationDate.addingTimeInterval(-3_600))
+    setModificationTime(root.path, to: fixtureModificationDate)
     return root
 }
 
@@ -132,6 +270,10 @@ checkEqual(PercentageFormat.string(0.004), "0.40%")
 checkEqual(DurationFormat.string(0.42), "0.42 秒")
 checkEqual(DurationFormat.string(1.84), "1.8 秒")
 checkEqual(DurationFormat.string(72), "1 分 12 秒")
+let formatNow = calendarDate(2026, 12, 19)
+checkEqual(DateFormat.shortDate(calendarDate(2026, 3, 5), now: formatNow), "3月5日", "same year date")
+checkEqual(DateFormat.shortDate(calendarDate(2025, 12, 31), now: formatNow), "2025-12-31", "other year date")
+checkEqual(DateFormat.shortDate(calendarDate(2026, 12, 19), now: formatNow), "12月19日", "same day date")
 
 // MARK: - Squarify
 
@@ -206,6 +348,27 @@ do {
     checkEqual(result.directoryCount, 3)
     checkEqual(result.root.fileCount, 6)
     checkEqual(result.skippedCount, 0)
+    check(a.modifiedAt != nil, "file carries modifiedAt")
+    if let modified = a.modifiedAt {
+        checkClose(modified.timeIntervalSince1970, fixtureModificationDate.timeIntervalSince1970,
+                   accuracy: 1.0, "file modifiedAt matches utimes")
+    }
+    check(sub.modifiedAt != nil, "directory carries modifiedAt")
+    if let modified = sub.modifiedAt {
+        checkClose(modified.timeIntervalSince1970,
+                   fixtureModificationDate.addingTimeInterval(-3_600).timeIntervalSince1970,
+                   accuracy: 1.0, "directory modifiedAt matches utimes")
+    }
+    check(result.root.modifiedAt != nil, "root carries modifiedAt")
+    if let modified = result.root.modifiedAt {
+        checkClose(modified.timeIntervalSince1970, fixtureModificationDate.timeIntervalSince1970,
+                   accuracy: 1.0, "root modifiedAt matches utimes")
+    }
+    check(link.modifiedAt != nil, "symlink carries modifiedAt")
+    let unavailableTime = FileNode(id: 4242, name: "no-time", flags: 0, errorCode: 0, depth: 1,
+                                   logicalSize: 0, allocatedSize: 0, fileCount: 1,
+                                   ownLogicalSize: 0, ownAllocatedSize: 0, parent: nil, rootURL: nil)
+    check(unavailableTime.modifiedAt == nil, "missing modified time defaults to nil")
     checkEqual(a.url.standardizedFileURL.path, root.appendingPathComponent("a.bin").path)
     checkEqual(deep.url.standardizedFileURL.path, root.appendingPathComponent("sub/deep").path)
     checkEqual(deep.relativePath, "sub/deep")
@@ -526,6 +689,237 @@ do {
     check(result.search("photo", in: albumNode).isEmpty, "removed scope folder yields no hits")
     checkEqual(result.search("photo").map { $0.name }, ["Photo.PNG", "photo-copy.png"], "global search skips removed subtree")
     checkEqual(result.search("photo", in: result.root).map { $0.name }, ["Photo.PNG", "photo-copy.png"], "root-scoped search skips removed subtree")
+}
+
+// MARK: - Cleanup advisor
+
+section("Cleanup advisor")
+do {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let home = "/Users/tester"
+    let builder = SyntheticTreeBuilder(path: home)
+    builder.addFile("Library/Developer/Xcode/DerivedData/App-abc/Build/main.o", size: 1_000)
+    builder.addFile("Library/Developer/Xcode/iOS DeviceSupport/17.0/Symbols/UIKit", size: 200)
+    builder.addFile("Library/Developer/Xcode/watchOS DeviceSupport/10.0/Symbols/WatchKit", size: 300)
+    builder.addFile("Library/Developer/Xcode/macOS DeviceSupport/14.0/Symbols/AppKit", size: 999)
+    builder.addFile(".npm/_cacache/content-v2/index", size: 400)
+    builder.addFile("Library/Caches/Homebrew/downloads/bottle.tar.gz", size: 500)
+    builder.addFile("Library/Caches/pip/http/cache.bin", size: 50)
+    builder.addFile("Library/Caches/CocoaPods/Pods/spec.json", size: 600)
+    builder.addFile("Library/Caches/com.example.app/cache.db", size: 700)
+    builder.addFile("Library/Logs/DiagnosticReports/crash.ips", size: 300)
+    builder.addFile("Library/Developer/Xcode/Archives/2026/App.xcarchive/Info.plist", size: 9_000)
+    builder.addFile("Library/Application Support/MobileSync/Backup/device/file", size: 9_000)
+    builder.addFile("Library/Application Support/Keep/important.db", size: 9_000)
+
+    let oldTime = now.addingTimeInterval(-200 * 86_400)
+    builder.addFile("Downloads/big-130.bin", size: 130_000_000, modifiedAt: oldTime)
+    builder.addFile("Downloads/big-120.bin", size: 120_000_000, modifiedAt: oldTime)
+    builder.addFile("Downloads/big-100m-plus.bin", size: 100_000_001, modifiedAt: oldTime)
+    builder.addFile("Downloads/big-exact-100m.bin", size: 100_000_000, modifiedAt: oldTime)
+    builder.addFile("Downloads/big-exact-age.bin", size: 140_000_000,
+                    modifiedAt: now.addingTimeInterval(-180 * 86_400))
+    builder.addFile("Downloads/big-just-over-age.bin", size: 110_000_000,
+                    modifiedAt: now.addingTimeInterval(-(180 * 86_400 + 1)))
+    builder.addFile("Downloads/big-no-mtime.bin", size: 150_000_000, modifiedAt: nil)
+    builder.addFile("Downloads/big-recent.bin", size: 160_000_000, modifiedAt: now.addingTimeInterval(-10 * 86_400))
+    builder.addFile("Downloads/small-old.bin", size: 5_000, modifiedAt: oldTime)
+    builder.addFile("Downloads/nested/old-nested.bin", size: 105_000_000, modifiedAt: oldTime)
+    builder.addFile(".Trash/deleted.txt", size: 500)
+    let result = builder.result()
+    let advisor = CleanupAdvisor(homeDirectory: URL(fileURLWithPath: home, isDirectory: true))
+    let suggestions = advisor.suggestions(for: result, now: now)
+
+    checkEqual(suggestions.map { $0.id },
+               ["xcode-derived-data", "xcode-device-support", "dev-tool-caches", "app-caches",
+                "logs", "old-downloads", "trash"], "cleanup rule order")
+    checkEqual(suggestions.map { $0.risk },
+               [.safe, .safe, .safe, .review, .review, .review, .viewOnly], "cleanup risk levels")
+    checkEqual(suggestions.map { $0.action },
+               [.moveToTrash, .moveToTrash, .moveToTrash, .moveToTrash,
+                .moveToTrash, .moveToTrash, .openTrash], "cleanup actions")
+    checkEqual(suggestions.map { $0.title },
+               ["Xcode DerivedData", "Xcode DeviceSupport", "开发工具缓存", "应用缓存", "日志", "旧下载", "废纸篓"],
+               "cleanup rule titles")
+    check(suggestions.allSatisfy { !$0.reason.isEmpty }, "every suggestion carries a reason")
+    checkEqual(suggestions.reduce(UInt64(0)) { $0 + $1.totalSize }, 565_005_701, "cleanup grand total")
+    for suggestion in suggestions {
+        checkEqual(suggestion.totalSize, suggestion.matches.reduce(UInt64(0)) { $0 + $1.size },
+                   "suggestion total equals its matches (\(suggestion.id))")
+        check(suggestion.totalSize > 0 && !suggestion.matches.isEmpty, "non-empty suggestion \(suggestion.id)")
+        check(suggestion.matches.allSatisfy { result.node(id: $0.nodeID) === $0.node && $0.size > 0 },
+              "matches refer to live positive nodes (\(suggestion.id))")
+    }
+    checkEqual(suggestions[0].matches.map { $0.path }, [home + "/Library/Developer/Xcode/DerivedData"],
+               "DerivedData location")
+    checkEqual(suggestions[0].totalSize, 1_000, "DerivedData size")
+    checkEqual(suggestions[1].matches.map { $0.name }, ["iOS DeviceSupport", "watchOS DeviceSupport"],
+               "DeviceSupport merges existing paths and omits missing tvOS")
+    checkEqual(suggestions[1].matches.map { $0.path },
+               [home + "/Library/Developer/Xcode/iOS DeviceSupport",
+                home + "/Library/Developer/Xcode/watchOS DeviceSupport"], "DeviceSupport paths")
+    checkEqual(suggestions[1].totalSize, 500, "DeviceSupport total")
+    check(!suggestions.flatMap { $0.matches }.contains { $0.path.contains("/macOS DeviceSupport") },
+          "macOS DeviceSupport is not a rule")
+    checkEqual(suggestions[2].matches.map { $0.path },
+               [home + "/.npm/_cacache", home + "/Library/Caches/Homebrew",
+                home + "/Library/Caches/pip", home + "/Library/Caches/CocoaPods"], "dev cache paths")
+    checkEqual(suggestions[2].totalSize, 1_550, "dev cache total")
+    checkEqual(suggestions[3].matches.map { $0.path }, [home + "/Library/Caches"], "app caches use literal Library/Caches")
+    checkEqual(suggestions[3].totalSize, 1_850, "app cache total includes nested dev caches")
+    checkEqual(suggestions[4].matches.map { $0.path }, [home + "/Library/Logs"], "logs path")
+    checkEqual(suggestions[4].totalSize, 300, "logs size")
+    checkEqual(suggestions[5].matches.map { $0.name },
+               ["big-130.bin", "big-120.bin", "big-just-over-age.bin", "old-nested.bin", "big-100m-plus.bin"],
+               "old downloads boundaries and order")
+    checkEqual(suggestions[5].matches.map { $0.size },
+               [130_000_000, 120_000_000, 110_000_000, 105_000_000, 100_000_001], "old download sizes")
+    checkEqual(suggestions[5].totalSize, 565_000_001, "old download total")
+    if let justOver = suggestions[5].matches.first(where: { $0.name == "big-just-over-age.bin" }),
+       let modified = justOver.modifiedAt {
+        checkClose(modified.timeIntervalSince1970,
+                   now.addingTimeInterval(-(180 * 86_400 + 1)).timeIntervalSince1970,
+                   accuracy: 1.0, "old download carries mtime")
+    } else {
+        check(false, "old download mtime missing")
+    }
+    checkEqual(suggestions[6].matches.map { $0.path }, [home + "/.Trash"], "trash path")
+    checkEqual(suggestions[6].totalSize, 500, "trash size")
+    let allMatches = suggestions.flatMap { $0.matches }
+    check(!allMatches.contains { match in
+        let path = match.path
+        return path.contains("/Archives/") || path.contains("/Application Support/") || path.contains("/MobileSync/")
+    }, "Archives, Application Support and MobileSync never match")
+    let repeated = advisor.suggestions(for: result, now: now)
+    checkEqual(repeated.map { $0.id }, suggestions.map { $0.id }, "cleanup deterministic rule order")
+    checkEqual(repeated.flatMap { $0.nodeIDs }, suggestions.flatMap { $0.nodeIDs }, "cleanup deterministic match order")
+
+    // Scans outside the user's home never match rule paths.
+    let apps = SyntheticTreeBuilder(path: "/Applications")
+    apps.addFile("Safari.app/Contents/MacOS/Safari", size: 5_000)
+    apps.addFile("Utilities/Tool", size: 100)
+    check(advisor.suggestions(for: apps.result(), now: now).isEmpty, "non-home scan yields no suggestions")
+
+    // Zero-size locations and missing paths are omitted.
+    let minimal = SyntheticTreeBuilder(path: "/Users/minimal")
+    minimal.addFile("Library/Developer/Xcode/DerivedData/Empty/empty.o", size: 0)
+    _ = minimal.addFile("Library/Caches/EmptyCache/zero", size: 0)
+    check(CleanupAdvisor(homeDirectory: minimal.rootURL).suggestions(for: minimal.result(), now: now).isEmpty,
+          "zero-size and missing locations are omitted")
+
+    // Removal changes the matched locations and drops emptied rules.
+    let mutable = SyntheticTreeBuilder(path: "/Users/mutable")
+    mutable.addFile("Library/Developer/Xcode/DerivedData/App/Build/main.o", size: 1_000)
+    mutable.addFile("Library/Developer/Xcode/iOS DeviceSupport/17.0/UIKit", size: 200)
+    mutable.addFile("Library/Developer/Xcode/watchOS DeviceSupport/10.0/WatchKit", size: 300)
+    mutable.addFile("Downloads/old.bin", size: 101_000_000, modifiedAt: oldTime)
+    mutable.addFile(".Trash/deleted.txt", size: 500)
+    let mutableResult = mutable.result()
+    let mutableAdvisor = CleanupAdvisor(homeDirectory: mutable.rootURL)
+    let initial = mutableAdvisor.suggestions(for: mutableResult, now: now)
+    checkEqual(initial.map { $0.id }, ["xcode-derived-data", "xcode-device-support", "old-downloads", "trash"],
+               "mutable fixture starts with four rules")
+    let initialTotal = initial.reduce(UInt64(0)) { $0 + $1.totalSize }
+    checkEqual(initialTotal, 101_002_000, "mutable fixture total")
+    check(mutableResult.remove(mutableResult.node(atPath: mutable.rootURL.appendingPathComponent("Library/Developer/Xcode/DerivedData").path)!),
+          "remove DerivedData")
+    let afterDerived = mutableAdvisor.suggestions(for: mutableResult, now: now)
+    checkEqual(afterDerived.map { $0.id }, ["xcode-device-support", "old-downloads", "trash"], "DerivedData rule disappears")
+    checkEqual(afterDerived.reduce(UInt64(0)) { $0 + $1.totalSize }, initialTotal - 1_000, "total drops after DerivedData removal")
+    check(mutableResult.remove(mutableResult.node(atPath: mutable.rootURL.appendingPathComponent("Library/Developer/Xcode/iOS DeviceSupport").path)!),
+          "remove iOS DeviceSupport")
+    let afterIOS = mutableAdvisor.suggestions(for: mutableResult, now: now)
+    if let device = afterIOS.first(where: { $0.id == "xcode-device-support" }) {
+        checkEqual(device.matches.map { $0.name }, ["watchOS DeviceSupport"], "merged rule keeps remaining location")
+        checkEqual(device.totalSize, 300, "merged rule total recomputed")
+    } else {
+        check(false, "DeviceSupport rule should remain with watchOS")
+    }
+    check(mutableResult.remove(mutableResult.node(atPath: mutable.rootURL.appendingPathComponent("Library/Developer/Xcode/watchOS DeviceSupport").path)!),
+          "remove watchOS DeviceSupport")
+    check(!mutableAdvisor.suggestions(for: mutableResult, now: now).contains { $0.id == "xcode-device-support" },
+          "DeviceSupport rule disappears when emptied")
+    check(mutableResult.remove(mutableResult.node(atPath: mutable.rootURL.appendingPathComponent("Downloads/old.bin").path)!),
+          "remove old download")
+    check(!mutableAdvisor.suggestions(for: mutableResult, now: now).contains { $0.id == "old-downloads" },
+          "old downloads rule disappears")
+    check(mutableResult.remove(mutableResult.node(atPath: mutable.rootURL.appendingPathComponent(".Trash").path)!),
+          "remove Trash")
+    check(mutableAdvisor.suggestions(for: mutableResult, now: now).isEmpty, "all rules cleared after removal")
+
+    // Old downloads keep only the 20 largest qualifying files.
+    let limited = SyntheticTreeBuilder(path: "/Users/limited")
+    for i in 0..<25 {
+        limited.addFile("Downloads/file\(String(format: "%02d", i)).bin",
+                        size: UInt64(101 + i) * 1_000_000,
+                        modifiedAt: oldTime)
+    }
+    limited.addFile("Downloads/too-small.bin", size: 100_000_000, modifiedAt: oldTime)
+    limited.addFile("Downloads/no-time.bin", size: 999_000_000, modifiedAt: nil)
+    limited.addFile("Downloads/recent.bin", size: 999_000_000, modifiedAt: now.addingTimeInterval(-10 * 86_400))
+    let limitedSuggestions = CleanupAdvisor(homeDirectory: limited.rootURL)
+        .suggestions(for: limited.result(), now: now)
+    checkEqual(limitedSuggestions.map { $0.id }, ["old-downloads"], "limited fixture only matches old downloads")
+    if let old = limitedSuggestions.first {
+        checkEqual(old.matches.count, 20, "old downloads capped at 20")
+        checkEqual(old.matches.map { $0.name },
+                   (5..<25).reversed().map { String(format: "file%02d.bin", $0) }, "20 largest old downloads in size order")
+        checkEqual(old.matches.first?.size, 125_000_000, "largest old download first")
+        checkEqual(old.matches.last?.size, 106_000_000, "smallest kept old download last")
+        checkEqual(old.totalSize, old.matches.reduce(UInt64(0)) { $0 + $1.size }, "capped total matches")
+    }
+}
+
+section("Cleanup advisor (fixture home)")
+do {
+    let now = Date()
+    let home = try makeCleanupHome(now: now)
+    defer { try? FileManager.default.removeItem(at: home) }
+    guard let result = scanSync(home.path) else {
+        print("  ✗ cleanup home scan failed")
+        exit(1)
+    }
+    let advisor = CleanupAdvisor(homeDirectory: home)
+    let suggestions = advisor.suggestions(for: result, now: now)
+    checkEqual(suggestions.map { $0.id },
+               ["xcode-derived-data", "xcode-device-support", "dev-tool-caches", "app-caches",
+                "logs", "old-downloads", "trash"], "fixture home matches all seven rules")
+    checkEqual(suggestions.reduce(UInt64(0)) { $0 + $1.totalSize },
+               suggestions.flatMap { $0.matches }.reduce(UInt64(0)) { $0 + $1.size },
+               "fixture home total matches every match")
+    if let derived = suggestions.first(where: { $0.id == "xcode-derived-data" }) {
+        check(derived.matches.first?.path.hasSuffix("/Library/Developer/Xcode/DerivedData") == true, "fixture DerivedData path")
+        check(derived.totalSize > 0, "fixture DerivedData has size")
+    } else {
+        check(false, "fixture DerivedData missing")
+    }
+    if let device = suggestions.first(where: { $0.id == "xcode-device-support" }) {
+        checkEqual(device.matches.map { $0.name }, ["iOS DeviceSupport", "watchOS DeviceSupport"], "fixture DeviceSupport merge")
+    } else {
+        check(false, "fixture DeviceSupport missing")
+    }
+    if let dev = suggestions.first(where: { $0.id == "dev-tool-caches" }) {
+        checkEqual(dev.matches.map { $0.name }, ["_cacache", "Homebrew", "pip", "CocoaPods"], "fixture dev cache merge")
+    } else {
+        check(false, "fixture dev caches missing")
+    }
+    if let old = suggestions.first(where: { $0.id == "old-downloads" }) {
+        checkEqual(old.matches.map { $0.name }, ["old-big.dmg"], "fixture only the large old download matches")
+        check(old.matches.first?.modifiedAt != nil, "fixture old download carries modifiedAt")
+    } else {
+        check(false, "fixture old downloads missing")
+    }
+    if let trash = suggestions.first(where: { $0.id == "trash" }) {
+        checkEqual(trash.action, .openTrash, "fixture Trash is view-only")
+        checkEqual(trash.risk, .viewOnly, "fixture Trash risk")
+    } else {
+        check(false, "fixture Trash missing")
+    }
+    let fixtureMatches = suggestions.flatMap { $0.matches }
+    check(!fixtureMatches.contains { match in
+        let path = match.path
+        return path.contains("/Archives/") || path.contains("/Application Support/") || path.contains("/MobileSync/")
+    }, "fixture home never matches protected paths")
 }
 
 // MARK: - Cancellation & lifecycle

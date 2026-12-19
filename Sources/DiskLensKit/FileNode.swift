@@ -11,6 +11,8 @@ public final class FileNode: Identifiable {
     public let flags: UInt32
     public let errorCode: UInt32
     public let depth: Int
+    /// Last modification time reported by the filesystem, when available.
+    public let modifiedAt: Date?
 
     public var logicalSize: UInt64
     public var allocatedSize: UInt64
@@ -39,12 +41,14 @@ public final class FileNode: Identifiable {
                 ownLogicalSize: UInt64,
                 ownAllocatedSize: UInt64,
                 parent: FileNode?,
-                rootURL: URL?) {
+                rootURL: URL?,
+                modifiedAt: Date? = nil) {
         self.id = id
         self.name = name
         self.flags = flags
         self.errorCode = errorCode
         self.depth = depth
+        self.modifiedAt = modifiedAt
         self.logicalSize = logicalSize
         self.allocatedSize = allocatedSize
         self.fileCount = fileCount
@@ -125,6 +129,15 @@ public final class FileNode: Identifiable {
     public func detach(_ child: FileNode) {
         if let index = children.firstIndex(where: { $0 === child }) {
             children.remove(at: index)
+        }
+    }
+
+    /// Attaches `child` under this node. Used when assembling synthetic trees
+    /// for rule tests; scans build their trees through the C scanner instead.
+    public func attach(_ child: FileNode) {
+        child.parent = self
+        if !children.contains(where: { $0 === child }) {
+            children.append(child)
         }
     }
 }

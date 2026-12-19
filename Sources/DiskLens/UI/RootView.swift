@@ -29,8 +29,12 @@ struct RootView: View {
 
     private var contentKey: String {
         if model.route == .analyze && model.isScanning { return "scanning" }
-        if model.route == .analyze && model.scanResult != nil { return "analyze" }
-        return "overview"
+        guard model.scanResult != nil else { return "overview" }
+        switch model.route {
+        case .analyze: return "analyze"
+        case .cleanup: return "cleanup"
+        case .overview: return "overview"
+        }
     }
 
     private var deleteAlertBinding: Binding<Bool> {
@@ -57,6 +61,8 @@ struct RootView: View {
                             ScanningView().transition(.opacity)
                         } else if contentKey == "analyze" {
                             AnalyzeView().transition(.opacity)
+                        } else if contentKey == "cleanup" {
+                            CleanupView().transition(.opacity)
                         } else {
                             OverviewView().transition(.opacity)
                         }

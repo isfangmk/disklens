@@ -36,8 +36,10 @@ jobs:
             exit 1
           fi
 
-      - name: Run engine and kit tests
-        run: ./scripts/test_kit.sh
+      - name: Run engine, kit and XCTest suites
+        run: |
+          ./scripts/test_kit.sh
+          swift test
 
       - name: Build, verify and package
         run: |

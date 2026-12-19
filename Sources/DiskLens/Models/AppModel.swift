@@ -48,12 +48,14 @@ final class AppModel: ObservableObject {
     private var toastWorkItem: DispatchWorkItem?
     private var cachedLargestFiles: (version: Int, folderID: Int, items: [FileNode])?
     private var cachedSearch: (version: Int, folderID: Int, query: String, items: [FileNode])?
+    private var cachedCleanup: (version: Int, items: [CleanupSuggestion])?
+    private let cleanupAdvisor = CleanupAdvisor()
     private var activeScanIsVolume: Bool = false
 
     /// Automation options parsed from the environment at launch.
     private let launchOptions: LaunchOptions
     private var launchOverridesPending: Bool
-    private var overviewOverridePending: Bool
+    private var launchRouteOverridePending: Bool
 
     private static let selectedVolumeKey = "disklens.selectedVolume.v1"
     private static let historyKey = "disklens.scanHistory.v1"
@@ -62,7 +64,7 @@ final class AppModel: ObservableObject {
         let options = LaunchOptions.fromEnvironment()
         self.launchOptions = options
         self.launchOverridesPending = options.hasResultOverrides
-        self.overviewOverridePending = options.staysOnOverview
+        self.launchRouteOverridePending = options.initialRoute != nil
 
         volumes = Self.loadVolumes()
         quickLocations = QuickLocation.catalog()
@@ -154,7 +156,7 @@ final class AppModel: ObservableObject {
 
     func selectVolume(_ volume: VolumeInfo) {
         selectedVolumeID = volume.id
-        if route == .analyze {
+        if route == .analyze || route == .cleanup {
             // Show the overview for the newly picked volume. The previous scan
             // stays available from the sidebar.
             withAnimation(.easeInOut(duration: 0.22)) {
@@ -286,6 +288,7 @@ final class AppModel: ObservableObject {
             dataVersion += 1
             cachedLargestFiles = nil
             cachedSearch = nil
+            cachedCleanup = nil
             selectedNodeID = nil
             currentFolderID = scan.root.id
             searchText = ""
@@ -298,7 +301,7 @@ final class AppModel: ObservableObject {
                 selectedVolumeID = containing.id
             }
             applyLaunchOverrides(to: scan)
-            let targetRoute: AppRoute = consumeOverviewOverride() ? .overview : .analyze
+            let targetRoute: AppRoute = consumeLaunchRouteOverride() ?? .analyze
             withAnimation(.easeInOut(duration: 0.25)) {
                 route = targetRoute
             }
@@ -499,6 +502,33 @@ final class AppModel: ObservableObject {
         return items
     }
 
+    // MARK: Cleanup advisor
+
+    /// Cleanup suggestions for the current scan. Rules only inspect nodes in
+    /// `scanResult`, and results are cached per `dataVersion` so the sidebar
+    /// badge, page and removal updates all share one pass.
+    func cleanupSuggestions() -> [CleanupSuggestion] {
+        guard let result = scanResult else { return [] }
+        if let cached = cachedCleanup, cached.version == dataVersion {
+            return cached.items
+        }
+        let items = cleanupAdvisor.suggestions(for: result)
+        cachedCleanup = (dataVersion, items)
+        return items
+    }
+
+    var cleanupTotalSize: UInt64 {
+        cleanupSuggestions().reduce(UInt64(0)) { $0 + $1.totalSize }
+    }
+
+    func openTrash() {
+        let trash = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent(".Trash", isDirectory: true)
+        if !NSWorkspace.shared.open(trash) {
+            showToast("无法打开废纸篓", symbol: "trash.fill", style: .error)
+        }
+    }
+
     // MARK: Quick location helpers
 
     func size(for location: QuickLocation) -> UInt64? {
@@ -645,6 +675,7 @@ final class AppModel: ObservableObject {
         dataVersion += 1
         cachedLargestFiles = nil
         cachedSearch = nil
+        cachedCleanup = nil
         showToast(toastText, symbol: "trash.fill", style: .success)
     }
 
@@ -709,9 +740,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func consumeOverviewOverride() -> Bool {
-        defer { overviewOverridePending = false }
-        return overviewOverridePending
+    private func consumeLaunchRouteOverride() -> AppRoute? {
+        guard launchRouteOverridePending else { return nil }
+        launchRouteOverridePending = false
+        return launchOptions.initialRoute
     }
 
     /// Resolves an absolute path or a path relative to the scan root.

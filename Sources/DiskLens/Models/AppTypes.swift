@@ -20,6 +20,7 @@ enum AppVersion {
 enum AppRoute: Equatable {
     case overview
     case analyze
+    case cleanup
 }
 
 enum ExplorerViewMode: String, CaseIterable, Identifiable {

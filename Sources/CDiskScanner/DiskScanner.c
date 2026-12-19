@@ -263,7 +263,8 @@ static void dl_scan_directory(DLScanHandle *h, int32_t dirIndex, uint32_t depth,
     memset(&attrList, 0, sizeof(attrList));
     attrList.bitmapcount = ATTR_BIT_MAP_COUNT;
     attrList.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE |
-                          ATTR_CMN_ERROR | ATTR_CMN_DEVID | ATTR_CMN_FLAGS;
+                          ATTR_CMN_MODTIME | ATTR_CMN_ERROR | ATTR_CMN_DEVID |
+                          ATTR_CMN_FLAGS;
     attrList.fileattr = ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE | ATTR_FILE_LINKCOUNT;
 
     char *rawBuffer = (char *)malloc(DL_ATTR_BUFFER_SIZE + 16);
@@ -337,6 +338,14 @@ static void dl_scan_directory(DLScanHandle *h, int32_t dirIndex, uint32_t depth,
             if (returned.commonattr & ATTR_CMN_OBJTYPE) {
                 memcpy(&objType, field, sizeof(uint32_t));
                 field += sizeof(uint32_t);
+            }
+
+            int64_t modifiedAt = 0;
+            if (returned.commonattr & ATTR_CMN_MODTIME) {
+                struct timespec modTime;
+                memcpy(&modTime, field, sizeof(struct timespec));
+                field += sizeof(struct timespec);
+                modifiedAt = (int64_t)modTime.tv_sec;
             }
 
             uint32_t fsFlags = 0;
@@ -429,6 +438,7 @@ static void dl_scan_directory(DLScanHandle *h, int32_t dirIndex, uint32_t depth,
             node.fileCount = isDir ? 0 : 1;
             node.ownLogicalSize = 0;
             node.ownAllocatedSize = 0;
+            node.modifiedAt = modifiedAt;
             node.parent = dirIndex;
             node.childCount = 0;
             node.flags = nodeFlags;
@@ -660,6 +670,7 @@ DLScanHandle *dl_scan_start(const char *rootPath,
 
     DLNode root;
     memset(&root, 0, sizeof(root));
+    root.modifiedAt = (int64_t)st.st_mtimespec.tv_sec;
     root.parent = -1;
     root.flags = DL_NODE_DIRECTORY;
     root.depth = 0;

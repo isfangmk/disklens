@@ -28,6 +28,7 @@ struct SidebarView: View {
 
     private func navigate(_ route: AppRoute) {
         if route == .analyze && model.scanResult == nil && !model.isScanning { return }
+        if route == .cleanup && model.scanResult == nil { return }
         withAnimation(.easeInOut(duration: 0.2)) {
             model.route = route
         }
@@ -58,9 +59,22 @@ struct SidebarView: View {
                                isBusy: model.isScanning,
                                badge: model.isScanning ? "扫描中" : model.scanResult.map { ByteFormat.string($0.totalAllocated) },
                                action: { navigate(.analyze) })
+                SidebarNavItem(title: "清理建议",
+                               symbol: "sparkles",
+                               isActive: model.route == .cleanup,
+                               isDisabled: model.scanResult == nil,
+                               isBusy: model.isScanning && model.scanResult != nil,
+                               badge: cleanupBadge,
+                               action: { navigate(.cleanup) })
             }
             .padding(.horizontal, 12)
         }
+    }
+
+    private var cleanupBadge: String? {
+        guard model.scanResult != nil else { return nil }
+        let total = model.cleanupTotalSize
+        return total > 0 ? ByteFormat.string(total) : nil
     }
 
     private var devicesBlock: some View {

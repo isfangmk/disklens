@@ -36,6 +36,8 @@ typedef struct {
     /// Bytes of files directly inside this directory (files: own size).
     uint64_t ownLogicalSize;
     uint64_t ownAllocatedSize;
+    /// Modification time (Unix seconds, 0 when unavailable).
+    int64_t modifiedAt;
     /// Index of the parent node, -1 for the root.
     int32_t parent;
     /// Number of direct children.

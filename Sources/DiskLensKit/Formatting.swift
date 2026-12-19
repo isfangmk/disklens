@@ -103,6 +103,19 @@ public enum DurationFormat {
 }
 
 public enum DateFormat {
+    /// Calendar date used in lists and cleanup rows: `M月d日` within the
+    /// current year, `yyyy-MM-dd` otherwise. Uses a fixed Gregorian calendar
+    /// so the output is stable across locales and test environments.
+    public static func shortDate(_ date: Date, now: Date = Date()) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        let currentYear = calendar.component(.year, from: now)
+        guard let year = parts.year, let month = parts.month, let day = parts.day else { return "—" }
+        if year == currentYear { return "\(month)月\(day)日" }
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
     public static func relative(_ date: Date, now: Date = Date()) -> String {
         let interval = now.timeIntervalSince(date)
         if interval < 45 { return "刚刚" }

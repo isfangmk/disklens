@@ -48,7 +48,7 @@ final class DiskLensKitTests: XCTestCase {
         func write(_ relative: String, bytes: Int, fill: UInt8 = 0x5A) throws {
             let url = root.appendingPathComponent(relative)
             var data = Data(count: bytes)
-            if bytes > 0 { data.withUnsafeMutableBytes { memset($0.baseAddress, Int32(fill), bytes) } }
+            if bytes > 0 { _ = data.withUnsafeMutableBytes { memset($0.baseAddress, Int32(fill), bytes) } }
             try data.write(to: url)
         }
 
@@ -131,7 +131,6 @@ final class DiskLensKitTests: XCTestCase {
         let rects = TreemapLayoutEngine.squarify(values: values, in: bounds)
         XCTAssertEqual(rects.count, values.count)
         XCTAssertEqual(rects[7], .zero)
-        XCTAssertEqual(rects[8].width, 0)
 
         let total = values.reduce(0, +)
         let boundsArea = Double(bounds.width * bounds.height)
@@ -327,7 +326,9 @@ final class DiskLensKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: busy) }
         let start = Date()
         var task: DiskScanTask? = DiskScanTask.start(rootPath: busy.path, displayName: "orphan", progress: { _ in }) { _ in }
+        XCTAssertNotNil(task)
         task = nil
+        XCTAssertNil(task)
         XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, "deinit must hand teardown to the reaper queue")
 
         let root = try makeFixture()

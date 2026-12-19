@@ -33,6 +33,9 @@ struct TopBarView: View {
     }
 
     private var pageTitle: String {
+        if model.route == .cleanup && model.scanResult != nil {
+            return "清理建议"
+        }
         if model.route == .analyze && (model.isScanning || model.scanResult != nil) {
             return "空间分析"
         }
@@ -43,6 +46,9 @@ struct TopBarView: View {
         if model.isScanning {
             return "正在透视 \(model.scanningDisplayName) · \(model.scanningRootPath)"
         }
+        if model.route == .cleanup, let result = model.scanResult {
+            return "\(result.displayName) · 扫描范围 \(abbreviatedPath(result.rootURL.path)) · 预计可释放 \(ByteFormat.string(model.cleanupTotalSize))"
+        }
         if model.route == .analyze, let result = model.scanResult {
             return "\(result.displayName) · 已分析 \(ByteFormat.string(result.totalAllocated)) · \(DateFormat.relative(result.createdAt))"
         }
@@ -50,6 +56,13 @@ struct TopBarView: View {
             return "\(volume.name) · \(ByteFormat.string(volume.total)) · \(volume.fileSystem) · \(volume.kindLabel)"
         }
         return "本地磁盘分析"
+    }
+
+    private func abbreviatedPath(_ path: String) -> String {
+        let home = NSHomeDirectory()
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
     }
 
     private var appearanceMenu: some View {
@@ -63,7 +76,7 @@ struct TopBarView: View {
                 model.cancelScan()
             }
             .help("取消当前扫描")
-        } else if model.route == .analyze && model.scanResult != nil {
+        } else if (model.route == .analyze || model.route == .cleanup) && model.scanResult != nil {
             ActionButton(title: "重新扫描", symbol: "arrow.clockwise", style: .primary, minWidth: 122) {
                 model.rescan()
             }

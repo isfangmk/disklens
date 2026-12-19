@@ -24,6 +24,7 @@ cd disklens
 | Task | Command |
 | --- | --- |
 | Run engine + kit tests | `./scripts/test_kit.sh` (or `make test`) |
+| Run XCTest suite (full Xcode toolchain, as in CI) | `swift test` |
 | Tests plus benchmarks | `make bench` |
 | Build `dist/DiskLens.app` | `./scripts/build_app.sh` (or `make build`) |
 | Build, sign and verify (same as CI) | `./scripts/build_app.sh && codesign --verify --deep --strict dist/DiskLens.app` |
@@ -34,7 +35,9 @@ cd disklens
 `Package.swift` is provided for contributors using a full Xcode toolchain
 (`swift build`, `swift test`). Command Line Tools-only installations lack
 XCTest and the platform lookup SwiftPM needs, which is why the scripts above
-compile the targets directly and are the supported path locally and in CI.
+compile the targets directly; CI and the release workflow run both
+`./scripts/test_kit.sh` and `swift test` so the standalone and XCTest suites
+stay in sync.
 
 ## Project layout
 
@@ -49,8 +52,10 @@ short:
   `UI/` for views and shared components.
 - `Tests/ManualTests/main.swift` — standalone test harness used by
   `scripts/test_kit.sh` and CI.
-- `Tests/DiskLensKitTests/` — the same behaviours expressed for XCTest.
-  When you add a check to one suite, mirror it in the other if it applies.
+- `Tests/DiskLensKitTests/` — the same behaviours expressed for XCTest
+  (`DiskLensKitTests.swift`, `CleanupAdvisorTests.swift`), run by
+  `swift test` in CI and the release workflow. When you add a check to one
+  suite, mirror it in the other if it applies.
 - `scripts/` — build, test and tooling scripts. Keep them POSIX-friendly bash
   with `set -euo pipefail`.
 - `docs/` — architecture notes and screenshots.
@@ -78,13 +83,16 @@ short:
 
 ## Adding tests
 
-- Pure logic (kit, layouts, formatting, engine wrappers) belongs in
-  `Tests/ManualTests/main.swift`; add the same assertions to
-  `Tests/DiskLensKitTests/DiskLensKitTests.swift` when practical.
-- A new test section is just `section("Name")` plus `check` / `checkEqual` /
-  `checkClose` calls. Use `makeFixture()` for file-system fixtures and
-  `defer { try? FileManager.default.removeItem(at:) }` so temp data is cleaned
-  up even on failure.
+- Pure logic (kit, layouts, formatting, cleanup rules, engine wrappers)
+  belongs in `Tests/ManualTests/main.swift`; add the same assertions to
+  `Tests/DiskLensKitTests/` (for cleanup rules, `CleanupAdvisorTests.swift`)
+  when practical.
+- A new standalone test section is just `section("Name")` plus `check` /
+  `checkEqual` / `checkClose` calls. Use `makeFixture()` for file-system
+  fixtures and `defer { try? FileManager.default.removeItem(at:) }` so temp
+  data is cleaned up even on failure. `SyntheticTreeBuilder` builds in-memory
+  `ScanResult`s (via `FileNode.attach`) for path/time boundary rules without
+  touching the user's home directory.
 - Keep tests deterministic and fast; do not depend on files outside temporary
   directories (home-directory scans are opt-in behind `--bench`).
 - UI changes should be verified visually. The app supports automation
@@ -107,8 +115,8 @@ Releases are cut from `main` and published automatically from a tag:
 3. Tag the commit and push the tag:
 
    ```bash
-   git tag -a v1.0.0 -m "DiskLens 1.0.0"
-   git push origin v1.0.0
+   git tag -a v1.1.0 -m "DiskLens 1.1.0"
+   git push origin v1.1.0
    ```
 
 4. `.github/workflows/release.yml` then checks that the tag matches `VERSION`,
@@ -119,7 +127,7 @@ Releases are cut from `main` and published automatically from a tag:
    notes. Tags with a hyphen (for example `v1.1.0-beta.1`) are published as
    pre-releases.
 
-Preview the release notes locally with `./scripts/release_notes.sh 1.0.0`.
+Preview the release notes locally with `./scripts/release_notes.sh 1.1.0`.
 
 ## Pull requests
 
@@ -127,8 +135,9 @@ Preview the release notes locally with `./scripts/release_notes.sh 1.0.0`.
    can be discussed.
 2. Keep commits focused; write commit messages in the imperative mood
    (`fix: ...`, `feat: ...`, `docs: ...`, `test: ...`).
-3. Make sure `./scripts/test_kit.sh` and `./scripts/build_app.sh` pass and the
-   build produces no new warnings.
+3. Make sure `./scripts/test_kit.sh`, `swift test` (when a full Xcode
+   toolchain is available) and `./scripts/build_app.sh` pass and the build
+   produces no new warnings.
 4. Update `README.md` / `docs/ARCHITECTURE.md` when behaviour, options or
    internals change, and add an entry under `[Unreleased]` in
    `CHANGELOG.md` for user-visible changes.

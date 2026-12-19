@@ -20,9 +20,9 @@ struct LaunchOptions: Equatable {
     var folderPath: String?
     var focusPath: String?
     var searchText: String?
-    /// When true the first completed scan returns to the overview instead of
-    /// opening the analysis view.
-    var staysOnOverview: Bool
+    /// Optional initial page after the first scan completes (for example
+    /// `overview` for launch screenshots or `cleanup` for the advisor).
+    var initialRoute: AppRoute?
 
     /// True when any option needs to be applied after the first scan.
     var hasResultOverrides: Bool {
@@ -43,12 +43,19 @@ struct LaunchOptions: Equatable {
         } else {
             autoscan = nil
         }
+        let route: AppRoute?
+        switch env["DISKLENS_ROUTE"] {
+        case "overview": route = .overview
+        case "analyze": route = .analyze
+        case "cleanup": route = .cleanup
+        default: route = nil
+        }
         return LaunchOptions(autoscan: autoscan,
                              viewMode: env["DISKLENS_VIEW"].flatMap(ExplorerViewMode.init(rawValue:)),
                              folderPath: nonEmpty(env["DISKLENS_FOLDER"]),
                              focusPath: nonEmpty(env["DISKLENS_FOCUS"]),
                              searchText: nonEmpty(env["DISKLENS_SEARCH"]),
-                             staysOnOverview: env["DISKLENS_ROUTE"] == "overview")
+                             initialRoute: route)
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

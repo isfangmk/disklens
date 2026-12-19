@@ -1,6 +1,24 @@
 import XCTest
+import Foundation
 import CoreGraphics
+import Darwin
 @testable import DiskLensKit
+
+private let fixtureModificationDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+private func setModificationTime(_ path: String, to date: Date) {
+    let seconds = Int(date.timeIntervalSince1970)
+    let times = [timeval(tv_sec: seconds, tv_usec: 0), timeval(tv_sec: seconds, tv_usec: 0)]
+    times.withUnsafeBufferPointer { buffer in
+        _ = utimes(path, buffer.baseAddress)
+    }
+}
+
+private func calendarDate(_ year: Int, _ month: Int, _ day: Int) -> Date {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .current
+    return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+}
 
 final class DiskLensKitTests: XCTestCase {
 
@@ -42,6 +60,10 @@ final class DiskLensKitTests: XCTestCase {
         try write("skipDir/ignored.bin", bytes: 40_000, fill: 5)
         try fm.createSymbolicLink(atPath: root.appendingPathComponent("link").path,
                                  withDestinationPath: "a.bin")
+        setModificationTime(root.appendingPathComponent("a.bin").path, to: fixtureModificationDate)
+        setModificationTime(root.appendingPathComponent("sub").path,
+                            to: fixtureModificationDate.addingTimeInterval(-3_600))
+        setModificationTime(root.path, to: fixtureModificationDate)
         return root
     }
 
@@ -86,6 +108,11 @@ final class DiskLensKitTests: XCTestCase {
         XCTAssertEqual(DurationFormat.string(1.84), "1.8 秒")
         XCTAssertEqual(DurationFormat.string(12.2), "12 秒")
         XCTAssertEqual(DurationFormat.string(72), "1 分 12 秒")
+        let now = calendarDate(2026, 12, 19)
+        XCTAssertEqual(DateFormat.shortDate(calendarDate(2026, 3, 5), now: now), "3月5日")
+        XCTAssertEqual(DateFormat.shortDate(calendarDate(2025, 12, 31), now: now), "2025-12-31")
+        XCTAssertEqual(DateFormat.shortDate(calendarDate(2025, 1, 5), now: now), "2025-01-05")
+        XCTAssertEqual(DateFormat.shortDate(calendarDate(2026, 12, 19), now: now), "12月19日")
     }
 
     func testPercentageFormatting() {
@@ -186,6 +213,22 @@ final class DiskLensKitTests: XCTestCase {
         XCTAssertEqual(result.directoryCount, 3)
         XCTAssertEqual(result.root.fileCount, 6)
         XCTAssertEqual(result.skippedCount, 0)
+
+        // Modification times are requested in the same getattrlistbulk call
+        // and match what utimes() set on disk.
+        let aModified = try XCTUnwrap(a.modifiedAt)
+        XCTAssertEqual(aModified.timeIntervalSince1970, fixtureModificationDate.timeIntervalSince1970, accuracy: 1.0)
+        let subModified = try XCTUnwrap(sub.modifiedAt)
+        XCTAssertEqual(subModified.timeIntervalSince1970,
+                       fixtureModificationDate.addingTimeInterval(-3_600).timeIntervalSince1970,
+                       accuracy: 1.0)
+        let rootModified = try XCTUnwrap(result.root.modifiedAt)
+        XCTAssertEqual(rootModified.timeIntervalSince1970, fixtureModificationDate.timeIntervalSince1970, accuracy: 1.0)
+        XCTAssertNotNil(link.modifiedAt)
+        let unavailableTime = FileNode(id: 4242, name: "no-time", flags: 0, errorCode: 0, depth: 1,
+                                       logicalSize: 0, allocatedSize: 0, fileCount: 1,
+                                       ownLogicalSize: 0, ownAllocatedSize: 0, parent: nil, rootURL: nil)
+        XCTAssertNil(unavailableTime.modifiedAt)
 
         // URLs and path lookup.
         XCTAssertEqual(a.url.standardizedFileURL.path, root.appendingPathComponent("a.bin").path)

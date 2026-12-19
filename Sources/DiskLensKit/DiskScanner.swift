@@ -260,7 +260,10 @@ public final class DiskScanTask {
                                 ownLogicalSize: raw.ownLogicalSize,
                                 ownAllocatedSize: raw.ownAllocatedSize,
                                 parent: nil,
-                                rootURL: isRoot ? rootURL : nil)
+                                rootURL: isRoot ? rootURL : nil,
+                                modifiedAt: raw.modifiedAt > 0
+                                    ? Date(timeIntervalSince1970: TimeInterval(raw.modifiedAt))
+                                    : nil)
             if parentIndex >= 0 && parentIndex < all.count {
                 let parent = all[parentIndex]
                 node.parent = parent

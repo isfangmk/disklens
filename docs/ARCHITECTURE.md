@@ -16,16 +16,17 @@ Sources/
 │   ├── DiskScanner.swift         DiskScanTask: progress polling, object-graph construction, teardown
 │   ├── FileNode.swift            reference-type tree node
 │   ├── ScanResult.swift          lookup table, queries, removal bookkeeping
+│   ├── CleanupAdvisor.swift      path-whitelist cleanup rules over a ScanResult
 │   ├── TreemapLayout.swift       squarified nested treemap layout
 │   ├── SunburstLayout.swift      annular sunburst layout
-│   └── Formatting.swift          byte / percentage / count / duration / relative date formatting
+│   └── Formatting.swift          byte / percentage / count / duration / date formatting
 └── DiskLens/                     SwiftUI + AppKit app
     ├── DiskLensApp.swift         App entry point, menu commands, notification names
     ├── Models/
     │   ├── AppModel.swift        observable state and actions
     │   ├── AppTypes.swift        value types (routes, volumes, quick locations, history, toasts)
     │   └── LaunchOptions.swift   DISKLENS_* automation options
-    └── UI/                       theme, components, sidebar, top bar, overview, scanning,
+    └── UI/                       theme, components, sidebar, top bar, overview, scanning, cleanup,
                                   treemap, sunburst, list / large files, inspector, analyze view
 ```
 
@@ -69,9 +70,16 @@ harness and XCTest.
   | `ATTR_CMN_NAME` | Entry name (`.` and `..` are ignored). |
   | `ATTR_CMN_DEVID` | Requested; mount detection uses `stat(2)` for reliability. |
   | `ATTR_CMN_OBJTYPE` | `VDIR` vs regular file vs symlink. |
+  | `ATTR_CMN_MODTIME` | Modification time (`struct timespec`) stored as `DLNode.modifiedAt` (`int64_t` Unix seconds; 0 when unavailable). |
   | `ATTR_CMN_FLAGS` | Requested; hidden files are derived from a leading dot. |
   | `ATTR_FILE_TOTALSIZE` / `ATTR_FILE_ALLOCSIZE` | Logical and allocated size. |
   | `ATTR_FILE_LINKCOUNT` | Requested; hard-link deduplication is not implemented (see trade-offs). |
+
+- Fields are parsed strictly in the order the kernel packs them for the
+  requested common attributes: `OBJTYPE` → `MODTIME` → `FLAGS`. The root node's
+  `modifiedAt` comes from the `stat(2)` already performed by `dl_scan_start`
+  (`st_mtimespec`); other entries take theirs from the bulk call, so no extra
+  syscall is issued per entry.
 
 - Symbolic links are never followed: they are recorded as leaf nodes with
   `DL_NODE_SYMLINK`, their own reported sizes (no allocation fallback), and no
@@ -116,9 +124,10 @@ milliseconds for roughly one million entries.
   the global table. `dl_scan_free` joins every worker before freeing nodes,
   names, queued paths and synchronization primitives.
 - Memory: one `DLNode` per entry plus the name string; nodes are grown
-  geometrically (×1.5 + 1024). For the whole disk (~920k entries) the node
-  table is about 66 MB (72 bytes per node) plus roughly 12 MB of name strings,
-  and the Swift object graph adds the same order again.
+  geometrically (×1.5 + 1024). `sizeof(DLNode)` is 80 bytes (it gained the
+  8-byte `modifiedAt`), so the whole disk (~920k entries) uses about 72 MB for
+  the node table plus roughly 12 MB of name strings, and the Swift object graph
+  adds the same order again.
 
 ## Kit (`DiskLensKit`)
 
@@ -139,13 +148,20 @@ Wraps the C handle with a `DispatchSourceTimer` on a utility queue:
 
 `buildResult` creates one `FileNode` per C node, links parents and children
 using the parent index, and builds the `[FileNode?]` lookup table
-(`index == id`). Root URLs are only stored on the root; every other URL is
-derived from the parent chain when needed.
+(`index == id`). `DLNode.modifiedAt > 0` is converted to
+`Date(timeIntervalSince1970:)` and stored as `FileNode.modifiedAt`; a zero
+value (unavailable) becomes `nil`. Root URLs are only stored on the root; every
+other URL is derived from the parent chain when needed.
 
 ### `FileNode` and `ScanResult` invariants
 
 - `FileNode` is a reference type; `children` is read-only outside the kit
   (`public internal(set)`), and mutations go through `ScanResult.remove`.
+  Synthetic trees in tests attach children with `FileNode.attach(_:)` (the
+  production scanner builds the graph in `DiskScanTask.buildResult`).
+- `modifiedAt` is immutable after construction, matching the metadata captured
+  by the scan. Removed nodes keep their metadata but are skipped by queries and
+  the cleanup advisor.
 - `ScanResult.nodes[id] === node` for every live node; removed nodes become
   `nil` in the table and are flagged `isRemoved`.
 - `ScanResult.remove(_:)` rejects:
@@ -157,6 +173,44 @@ derived from the parent chain when needed.
 - Removing a node detaches it from its parent, subtracts its totals from every
   ancestor, reduces the global directory count and marks the whole subtree as
   removed. A scan result is otherwise immutable and can be dropped freely.
+
+### Cleanup advisor (`CleanupAdvisor`)
+
+`CleanupAdvisor` turns a `ScanResult` into `[CleanupSuggestion]` using only
+`result.node(atPath:)`; it performs no disk access, never reads file contents
+and makes no network requests. Locations outside the scanned tree simply
+return `nil` and are omitted, so scanning `/` or another folder cannot suggest
+files that were not scanned.
+
+Rules are a fixed whitelist relative to an injectable `homeDirectory` (default
+`NSHomeDirectory()`):
+
+| Rule id | Matched paths (relative to home) | Risk | Action |
+| --- | --- | --- | --- |
+| `xcode-derived-data` | `Library/Developer/Xcode/DerivedData` | `.safe` | `.moveToTrash` |
+| `xcode-device-support` | `Library/Developer/Xcode/{iOS,watchOS,tvOS} DeviceSupport` (existing paths merged) | `.safe` | `.moveToTrash` |
+| `dev-tool-caches` | `.npm/_cacache`, `Library/Caches/Homebrew`, `Library/Caches/pip`, `Library/Caches/CocoaPods` (merged) | `.safe` | `.moveToTrash` |
+| `app-caches` | `Library/Caches` (overlaps dev caches; its literal total is shown) | `.review` | `.moveToTrash` |
+| `logs` | `Library/Logs` | `.review` | `.moveToTrash` |
+| `old-downloads` | Files under `Downloads` with size > 100,000,000 bytes and modification time older than 180 days; largest 20 | `.review` | `.moveToTrash` |
+| `trash` | `.Trash` | `.viewOnly` | `.openTrash` |
+
+- Missing, removed or zero-size nodes are skipped; a rule with no remaining
+  matches (or zero total) is omitted, and rules keep this fixed deterministic
+  order. Each `CleanupSuggestion` carries its rule id/title, risk, reason,
+  matches (each pointing at the live `FileNode`, whose derived properties give
+  path, size and `modifiedAt`), and a `totalSize` computed from its matches.
+  `Archives`, `Application Support` and `MobileSync/Backup` are never rules.
+- Old downloads are found with a single iterative walk over the `Downloads`
+  subtree; only non-directory children strictly larger than the threshold and
+  strictly older than `now - minimumAge` with an available `modifiedAt` become
+  candidates. Candidates are sorted by size descending, then localized name,
+  then node id, and truncated to the limit. Thresholds, limit and `now` are
+  initializer/parameter seams for deterministic tests.
+- Risk levels distinguish safe-to-regenerate caches (`.safe`), items that
+  deserve review (`.review`) and view-only locations (`.viewOnly`, Trash).
+  The advisor never offers deletion for `.viewOnly`; the UI only exposes
+  "open Trash" there.
 
 ### Layout engines
 
@@ -219,7 +273,9 @@ per `(dataVersion, folderID)`.
 
 All formatting is locale-stable for tests: decimal byte units with 1000-based
 steps and trimmed zeros, adaptive percentage precision, grouped counts,
-Chinese duration strings and relative dates.
+Chinese duration strings, relative dates and `DateFormat.shortDate` (`M月d日`
+for dates in the current year, `yyyy-MM-dd` otherwise, using a fixed Gregorian
+calendar and injectable `now`).
 
 ## App (`DiskLens`)
 
@@ -229,15 +285,21 @@ One `ObservableObject` owns everything user-visible:
 
 | Group | State |
 | --- | --- |
-| Navigation | `route` (`.overview` / `.analyze`), `viewMode`, `currentFolderID`, `selectedNodeID`, `searchText` |
+| Navigation | `route` (`.overview` / `.analyze` / `.cleanup`), `viewMode`, `currentFolderID`, `selectedNodeID`, `searchText` |
 | Scanning | `isScanning`, `progress`, `scanningDisplayName`, `scanningRootPath`, `scanResult`, `dataVersion` |
 | System | `volumes`, `selectedVolumeID`, `quickLocations`, `sidebarLocations`, `history` |
 | Feedback | `toast`, `pendingDelete`, `isDropTargeted` |
 
 - `dataVersion` increments whenever the scan result changes (new scan or a
   removal). Derived caches — layout caches, `largestFiles(in:)`,
-  `searchResults` — key on it (the large-file cache also keys on the folder
-  id), so no view has to observe deep tree mutations.
+  `searchResults`, and `cachedCleanup` — key on it (the large-file cache also
+  keys on the folder id), so no view has to observe deep tree mutations.
+- The cleanup cache stores the advisor's suggestions for the current
+  `dataVersion`; `finishScan` and `finishRemoval` clear it, so the sidebar
+  badge, CleanupView and totals recompute after every scan or deletion.
+  `cleanupTotalSize` is the sum of the cached suggestions' `totalSize`.
+- `selectVolume` returns from `.cleanup` to the overview just like it does
+  from `.analyze` when another volume is picked.
 - `startScan` increments a generation counter before cancelling the previous
   task; callbacks carrying a stale generation are ignored. This makes the
   progress/completion callbacks from cancelled or replaced scans harmless.
@@ -246,13 +308,14 @@ One `ObservableObject` owns everything user-visible:
 - Search and large-file results are memoized per `(dataVersion, folderID,
   trimmed query)` because view bodies re-evaluate on hover, selection and
   resize; navigating to another folder re-scopes the active search.
-- `finishScan` routes to the analysis view on success; on cancellation it
-  returns to the route the user came from, keeping any earlier result.
+- `finishScan` routes to the analysis view on success unless the one-shot
+  `DISKLENS_ROUTE` override selects `.overview` or `.cleanup`; on cancellation
+  it returns to the route the user came from, keeping any earlier result.
 
 ### Delete flow
 
 ```
-Inspector / context menu
+Inspector / context menu / CleanupView row
         │  requestDelete(node) → pendingDelete
         ▼
 SwiftUI alert "移到废纸篓？"  ──取消──► pendingDelete = nil
@@ -272,7 +335,10 @@ main queue callback
 Both guards exist for the same reason: recycling is asynchronous, so the
 analysis can be replaced or the folder can change while the system moves the
 file. The kit's ownership check in `ScanResult.remove` is the last line of
-defense.
+defense. Cleanup suggestions never get a separate delete path: every delete
+button is disabled for the scan root / mount points and goes through
+`AppModel.requestDelete`, and the `trash` suggestion only calls
+`AppModel.openTrash()` (`NSWorkspace.open(~/.Trash)`), never a recycle.
 
 ### Views
 
@@ -297,7 +363,25 @@ defense.
   keyed by node id, data version, geometry and version-independent node facts.
 - `FileListView` sorts children in memory, highlights the selected row and
   scrolls to the selection both when it changes and when the view appears with
-  a selection already set (used by "locate" and search).
+  a selection already set (used by "locate" and search). It has a sortable
+  "修改时间" column (header toggles ascending/descending, independent of the
+  other keys; default remains size descending) and formats dates with
+  `DateFormat.shortDate`. Missing modification times (nil) sort last and show
+  "—".
+- `LargeFilesView` keeps its data source as the largest 100 files of the
+  current folder (size-selected by the kit); a segmented toggle switches the
+  presentation between "按大小" (default, original order) and "最久未修改"
+  (in-memory ascending sort of those 100 items by `modifiedAt`, nil last, with
+  each row showing its modified date and the header subtitle changing). The
+  largest-value normalization for the per-row bars does not depend on the
+  current sort order.
+- `CleanupView` renders the summary bar (`预计可释放`, rule count, scan
+  scope), rule cards (title, risk badge, reason, total size and match rows with
+  icon/name/path/size/mtime plus reveal and delete buttons) and the empty state
+  when the current scan has no matches. Trash rows only offer "打开废纸篓". It
+  calls `model.cleanupSuggestions()` so sidebar badge and page share one cached
+  pass per `dataVersion`; deletion uses the normal confirmation alert and
+  recomputes after removal.
 - `InspectorView` shows the selected node or, without selection, the current
   folder. Delete is disabled for the scan root and mount points.
 - The version badge in the sidebar is not hard-coded: `AppVersion.display`
@@ -310,26 +394,34 @@ defense.
 
 `LaunchOptions.fromEnvironment()` parses `DISKLENS_AUTOSCAN*`,
 `DISKLENS_VIEW`, `DISKLENS_FOLDER`, `DISKLENS_FOCUS`, `DISKLENS_SEARCH` and
-`DISKLENS_ROUTE` once at launch. Only autoscan starts work by itself; the
-other overrides are consumed exactly once after the first completed scan, so
-subsequent interactive scans are unaffected. See the README for the table of
-variables.
+`DISKLENS_ROUTE` once at launch. `DISKLENS_ROUTE` accepts `overview`,
+`analyze` or `cleanup` and is stored as an optional `initialRoute`. Only
+autoscan starts work by itself; the other overrides are consumed exactly once
+after the first completed scan, so subsequent interactive scans are unaffected.
+See the README for the table of variables.
 
 ## Testing strategy
 
 | Layer | Where | How it runs |
 | --- | --- | --- |
 | C engine + kit + layouts | `Tests/ManualTests/main.swift` | `./scripts/test_kit.sh` — compiles C, kit and harness with plain `swiftc`/`clang`; used locally and in CI |
-| Same behaviours for Xcode / SwiftPM users | `Tests/DiskLensKitTests/DiskLensKitTests.swift` | `swift test` or Xcode (needs a full Xcode toolchain with XCTest) |
+| Same behaviours for Xcode / SwiftPM users | `Tests/DiskLensKitTests/DiskLensKitTests.swift`, `CleanupAdvisorTests.swift` | `swift test` (full Xcode toolchain); also run in CI and the release workflow |
 | Build & bundle | `scripts/build_app.sh` + CI | Ad-hoc sign, `codesign --verify --deep --strict`, bundle sanity checks |
-| UI & automation | `DISKLENS_*` variables | Launch with `--env`, capture window screenshots, verify visually |
+| UI & automation | `DISKLENS_*` variables | Launch with `--env`, capture window screenshots, verify visually / with accessibility actions |
 
-The standalone harness covers formatting, squarify area/overlap invariants,
-fixture scanning (counts, sizes, symlinks, hidden files, skip paths, missing
-paths), removal bookkeeping including foreign-node rejection, treemap and
-sunburst layouts including aggregation limits, and task lifecycle
-(cancellation and non-blocking release). Optional `--bench` / `--bench-root /`
-flags run real-world benchmarks.
+The standalone harness covers formatting (including `shortDate`), squarify
+area/overlap invariants, fixture scanning (counts, sizes, `utimes`-set
+modification times within 1 second for files/directories/root/symlinks,
+hidden files, skip paths, missing paths), removal bookkeeping including
+foreign-node rejection, treemap and sunburst layouts including aggregation
+limits, the complete `CleanupAdvisor` rule set (risk/action/totals, merged
+paths, boundary sizes and ages, top-20 limit, zero/missing/removed skipping,
+recomputation after removal, non-home scans, no Archives/Application
+Support/MobileSync matches, fixture-home scan), and task lifecycle
+(cancellation and non-blocking release). The XCTest target mirrors these
+checks, and the standalone harness adds optional `--bench` / `--bench-root /`
+flags for real-world benchmarks. CI runs `./scripts/test_kit.sh` followed by
+`swift test`, then builds and verifies the app bundle.
 
 ## Design trade-offs
 
@@ -348,3 +440,14 @@ flags run real-world benchmarks.
   size), because deduplicating by inode would also require deciding which
   directory owns the shared data. This is documented as a limitation; APFS
   clones are accounted for by the filesystem's allocation reporting.
+- **Whitelisted cleanup rules only**: suggestions are derived from a fixed set
+  of home-relative paths and metadata already present in the scan result. This
+  keeps the safety story auditable (and avoids reading file contents or adding
+  disk APIs), at the cost of not detecting duplicates or arbitrary stale files.
+  Old-download thresholds are strict (`>` 100 MB decimal, older than 180 days)
+  and capped to the 20 largest; overlapping cache paths are shown literally
+  rather than deduplicated so each rule's total is easy to verify.
+- **Sorting in the large-file view is presentation-only**: the kit still
+  selects the top 100 by size for the current folder; switching to "oldest
+  modified" reorders just those items in memory, so the curated set and its
+  cost stay the same.

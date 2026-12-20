@@ -6,18 +6,22 @@ import DiskLensKit
 struct ChangesView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.theme) private var theme
-    @State private var showClearConfirm = false
 
     var body: some View {
         if let result = model.scanResult, let current = model.currentSnapshot {
             VStack(spacing: 0) {
-                controlRow(current: current)
+                infoRow
                 Spacer().frame(height: 10)
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 12) {
                         if let comparison = model.snapshotComparison {
                             if comparison.isSameRoot {
-                                comparisonSummary(comparison)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    comparisonSummary(comparison)
+                                    if comparison.previous.skippedCount != comparison.current.skippedCount {
+                                        skippedCountNote(comparison)
+                                    }
+                                }
                                 categorySection(comparison)
                                 HStack(alignment: .top, spacing: 12) {
                                     folderCard(comparison)
@@ -38,14 +42,6 @@ struct ChangesView: View {
             .padding(.horizontal, 24)
             .padding(.top, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .alert("清除快照记录？", isPresented: $showClearConfirm) {
-                Button("取消", role: .cancel) {}
-                Button("清除", role: .destructive) {
-                    model.clearSnapshots()
-                }
-            } message: {
-                Text("将删除此位置的全部已保存快照（每个位置最多保留 \(SnapshotStore.defaultRetentionLimit) 个）。扫描结果和磁盘文件不受影响；开启自动保存时，之后的扫描仍会记录新快照。")
-            }
         } else {
             ChartEmptyState(symbol: "arrow.triangle.2.circlepath",
                             title: "暂无分析结果",
@@ -53,47 +49,29 @@ struct ChangesView: View {
         }
     }
 
-    // MARK: - Controls
+    // MARK: - Passive info line
 
-    private func metaLine(current: ScanSnapshot) -> String {
+    private var infoLine: String {
         let retention = SnapshotStore.defaultRetentionLimit
         if model.snapshotHistory.isEmpty {
-            return "仅保存占用、分类与路径元数据 · 每个位置保留最近 \(retention) 个快照"
+            return "快照自动保存 · 每个位置保留最近 \(retention) 个 · 不读取文件内容"
         }
-        return "本地已保存 \(model.snapshotHistory.count) 个快照（最多保留 \(retention) 个）· 不读取文件内容"
+        return "已自动保存 \(model.snapshotHistory.count) 个快照（最多保留 \(retention) 个）· 不读取文件内容"
     }
 
-    private func controlRow(current: ScanSnapshot) -> some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 5) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(theme.accent)
-                Text(metaLine(current: current))
-                    .font(.dl(11, .regular))
-                    .foregroundColor(theme.textTertiary)
-                    .lineLimit(1)
-            }
-            .help("快照只保存扫描元数据，不读取文件内容，也不离开本机")
-            Spacer(minLength: 8)
-            SnapshotToggleButton(isOn: $model.snapshotsEnabled)
-            if !model.isCurrentSnapshotSaved {
-                ActionButton(title: "保存当前快照", symbol: "camera.fill", style: .secondary, compact: true) {
-                    model.saveCurrentSnapshot()
-                }
-                .help("把本次扫描记录为快照，之后可与其他扫描对比")
-            } else {
-                PillLabel(text: "本次已记录", symbol: "checkmark", color: theme.accent)
-                    .help("本次扫描已保存为快照")
-            }
-            if model.canClearSnapshots {
-                ActionButton(title: "清除快照", symbol: "trash", style: .ghost, compact: true) {
-                    showClearConfirm = true
-                }
-                .help("删除此位置已保存的全部快照记录")
-            }
+    private var infoRow: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(theme.accent)
+            Text(infoLine)
+                .font(.dl(11, .regular))
+                .foregroundColor(theme.textTertiary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
         }
         .frame(height: 32)
+        .help("快照在每次扫描后自动保存并自动保留最近 \(SnapshotStore.defaultRetentionLimit) 个，只记录占用、分类与路径元数据，不读取文件内容，也不离开本机")
     }
 
     // MARK: - Comparison summary
@@ -174,6 +152,41 @@ struct ChangesView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(theme.border, lineWidth: 1)
         )
+    }
+
+    /// Explains a difference in skipped items between the two snapshots so a
+    /// change in scan coverage is not mistaken for files growing or shrinking.
+    private func skippedCountNote(_ comparison: SnapshotComparison) -> some View {
+        let previous = comparison.previous.skippedCount
+        let current = comparison.current.skippedCount
+        let moreComplete = current < previous
+        let tint = moreComplete ? theme.blue : theme.amber
+        let symbol = moreComplete ? "info.circle.fill" : "exclamationmark.triangle.fill"
+        let text = moreComplete
+            ? "跳过项 \(CountFormat.string(previous)) → \(CountFormat.string(current))：本次扫描覆盖更完整，占用增量可能包含上次未能读取的内容。"
+            : "跳过项 \(CountFormat.string(previous)) → \(CountFormat.string(current))：本次扫描跳过更多项目，占用可能被低估，差值仅供参考。"
+        return HStack(spacing: 7) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(tint)
+            Text(text)
+                .font(.dl(10.5, .regular))
+                .foregroundColor(theme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 30)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(tint.opacity(theme.isDark ? 0.10 : 0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+        )
+        .help(text)
     }
 
     private func summaryMetric(_ label: String, _ value: String, tint: Color) -> some View {
@@ -315,9 +328,12 @@ struct ChangesView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                PillLabel(text: model.isCurrentSnapshotSaved ? "本次已记录" : "本次未保存",
-                          symbol: model.isCurrentSnapshotSaved ? "checkmark.circle.fill" : "clock.fill",
-                          color: model.isCurrentSnapshotSaved ? theme.accent : theme.amber)
+                if !model.isCurrentSnapshotSaved {
+                    PillLabel(text: "本次未保存",
+                              symbol: "clock.fill",
+                              color: theme.amber)
+                        .help("本次快照写入失败；重新扫描时会自动重试")
+                }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -338,10 +354,7 @@ struct ChangesView: View {
         if model.isCurrentSnapshotSaved {
             return "下次重新扫描「\(result.displayName)」后，这里会显示总占用、分类、文件夹与最大文件的变化。"
         }
-        if model.snapshotsEnabled {
-            return "点击「保存当前快照」记录基准，或下次重新扫描「\(result.displayName)」时自动保存；之后再扫描即可看到变化对比。"
-        }
-        return "开启「自动保存快照」或点击「保存当前快照」记录基准；之后再次扫描同一位置即可看到变化对比。"
+        return "本次快照未能保存；重新扫描「\(result.displayName)」时会自动重试。"
     }
 
     private func currentSnapshotPreview(_ snapshot: ScanSnapshot) -> some View {
@@ -455,47 +468,6 @@ struct ChangesView: View {
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
         }
-    }
-}
-
-// MARK: - Auto-save toggle
-
-struct SnapshotToggleButton: View {
-    @Binding var isOn: Bool
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        Button {
-            isOn.toggle()
-        } label: {
-            HStack(spacing: 6) {
-                Text("自动保存快照")
-                    .font(.dl(11.5, .medium))
-                    .foregroundColor(isOn ? theme.textPrimary : theme.textSecondary)
-                ZStack(alignment: isOn ? .trailing : .leading) {
-                    Capsule()
-                        .fill(isOn ? theme.accent.opacity(0.85) : theme.track)
-                        .frame(width: 30, height: 17)
-                    Circle()
-                        .fill(isOn ? theme.accentText : theme.textSecondary)
-                        .frame(width: 13, height: 13)
-                        .padding(.horizontal, 2)
-                }
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 30)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isOn ? theme.accentSoft : theme.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(isOn ? theme.accent.opacity(0.4) : theme.border, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .help(isOn ? "已开启：每次扫描后自动保存快照（点击关闭）" : "已关闭：仅手动保存当前快照（点击开启）")
     }
 }
 

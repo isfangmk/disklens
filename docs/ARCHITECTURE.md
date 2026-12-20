@@ -359,9 +359,13 @@ value logic:
   a full-disk root. Snapshot files are internal artifacts; corruption or
   foreign files with a matching prefix can therefore affect pruning counts
   only in abnormal situations, and are still ignored when loading.
-- A snapshot file for the root being scanned is itself part of the scanned
-  tree (like any other application data under `~/Library`). The app documents
-  this rather than hiding app data from scans.
+- The app's own app-support folder (`~/Library/Application Support/DiskLens`,
+  parent of `Snapshots`) is skipped during scans: `AppModel` creates the
+  folder eagerly at launch and adds it to `ScanOptions.skipPaths` whenever it
+  lies strictly inside the scanned root. Snapshot files and their parent
+  folders therefore never count toward totals, file / directory counts,
+  largest-file lists or comparisons (a plain rescan reports `无变化`), while
+  scanning that folder itself as the root is still allowed.
 
 ### Scan coverage (`ScanCoverage.swift`)
 
@@ -467,7 +471,7 @@ One `ObservableObject` owns everything user-visible:
 | --- | --- |
 | Navigation | `route` (`.overview` / `.analyze` / `.insights` / `.changes` / `.cleanup`), `viewMode`, `currentFolderID`, `selectedNodeID`, `searchText` |
 | Insights | `insightsSection` (`.types` / `.time`, default `.types`), `insightsCategory: FileCategory?`, `insightsTimeFilter` (default `.recent30Days`) |
-| Snapshots | `snapshotsEnabled` (default `true`, persisted as `disklens.snapshots.enabled.v1`), `snapshotHistory: [ScanSnapshot]` (newest first for the current root), `currentSnapshot`, `snapshotComparison`, `isCurrentSnapshotSaved` |
+| Snapshots | `snapshotHistory: [ScanSnapshot]` (newest first for the current root), `currentSnapshot`, `snapshotComparison`, `isCurrentSnapshotSaved` — all managed automatically after each scan; there is no user-facing toggle, manual save or clear control |
 | Scanning | `isScanning`, `progress`, `scanningDisplayName`, `scanningRootPath`, `scanResult`, `dataVersion` |
 | System | `volumes`, `selectedVolumeID`, `quickLocations`, `sidebarLocations`, `history` |
 | Feedback | `toast`, `pendingDelete`, `isDropTargeted` |
@@ -487,22 +491,19 @@ One `ObservableObject` owns everything user-visible:
   recompute lazily, so the insights sidebar badge (`N 类`), top-bar subtitle,
   category cards, time-filter list and overview coverage banner/sheet all
   follow deletions automatically.
-- Snapshot workflow: `init` creates `SnapshotStore` at
-  `SnapshotStore.defaultDirectoryURL()` and reads `snapshotsEnabled` from
-  `UserDefaults` (default `true`). After a successful scan `finishScan` calls
-  `prepareSnapshots(for:)`: capture `currentSnapshot`, load existing snapshots
-  for the standardized root, then — when enabled — save the current snapshot
-  and merge it into `snapshotHistory` in memory (sorted newest first, capped
-  at the store's retention limit) without re-reading the files. When
-  auto-save is off, the scan stays unsaved in memory and is compared against
-  the newest stored snapshot. `refreshSnapshotComparison()` compares against
-  the newest stored snapshot whose id differs from the current one, requesting
-  5 folder and 5 file deltas per direction. `saveCurrentSnapshot()` records an
-  unsaved scan, `clearSnapshots()` deletes every stored snapshot for the root
-  while keeping the current scan in memory, and toggling `snapshotsEnabled`
-  from off to on immediately calls `saveCurrentSnapshot()` when the current
-  scan is not saved yet. Save failures surface as an error toast and leave the
-  in-memory scan usable.
+- Snapshot workflow (fully automatic): `init` creates `SnapshotStore` at
+  `SnapshotStore.defaultDirectoryURL()` and eagerly creates the app-support
+  folder so its parents are already part of the tree before the first scan.
+  After a successful scan `finishScan` calls `prepareSnapshots(for:)`: capture
+  `currentSnapshot`, load existing snapshots for the standardized root, save
+  the current snapshot (the store prunes beyond its 3-snapshot retention
+  limit), and merge it into `snapshotHistory` in memory sorted newest first —
+  without re-reading the files. `refreshSnapshotComparison()` compares
+  against the newest stored snapshot whose id differs from the current one,
+  requesting 5 folder and 5 file deltas per direction. If saving fails, the
+  scan remains usable, `isCurrentSnapshotSaved` stays false (the UI shows a
+  passive `本次未保存` pill and the next scan retries automatically) and an
+  error toast is shown. There are no toggle, manual-save or clear actions.
 - `selectVolume` returns from `.insights`, `.changes` or `.cleanup` to the
   overview just like it does from `.analyze` when another volume is picked.
 - `locate(_:)` resolves the node by id against the current result (rejecting
@@ -512,16 +513,19 @@ One `ObservableObject` owns everything user-visible:
 - `startScan` increments a generation counter before cancelling the previous
   task; callbacks carrying a stale generation are ignored. This makes the
   progress/completion callbacks from cancelled or replaced scans harmless.
+  Besides the `/`-only system skip list, it asks `ownSnapshotSkipPath(forRoot:)`
+  for the app-support folder (comparing both standardized and symlink-resolved
+  forms, never skipping when that folder is the root itself) and appends it to
+  `ScanOptions.skipPaths`.
 - While a scan runs the model holds a `ProcessInfo` activity
   (`userInitiated`, no idle sleep) and releases it in `finishScan`.
 - Search and large-file results are memoized per `(dataVersion, folderID,
   trimmed query)` because view bodies re-evaluate on hover, selection and
   resize; navigating to another folder re-scopes the active search.
-- `finishScan` routes to the analysis view on success unless the one-shot
-  `DISKLENS_ROUTE` override selects `.overview`, `.insights`, `.changes` or
-  `.cleanup`; on cancellation it returns to the route the user came from,
-  keeping any earlier result. `applyLaunchOverrides` applies the optional
-  insight section / category / time-filter launch state once.
+- `rescan()` passes a `returnToRoute` when the user rescans from `.insights`,
+  `.changes` or `.cleanup`; `finishScan` prefers the one-shot `DISKLENS_ROUTE`
+  launch override, then `returnToRoute`, and otherwise lands on `.analyze` as
+  before. Cancellation or failure always returns to the previous route.
 - Sidebar badges for `.insights` and `.cleanup` compute lazily from cached
   queries; the `.changes` badge shows the signed total delta (or `有变化` when
   other deltas are non-zero but the byte total ties), falling back to the
@@ -574,11 +578,13 @@ button is disabled for the scan root / mount points and goes through
   sample rows (copy full path with inline checkmark feedback) and a Full Disk
   Access card that opens System Settings via
   `x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`.
-- `ChangesView` owns the comparison page: a control row (shield note, meta
-  line with stored count / retention, `SnapshotToggleButton` bound to
-  `snapshotsEnabled`, manual save button or `本次已记录` pill, and clear
-  button with a destructive confirmation alert), then either the comparison
-  content or the first-snapshot state. Comparison content stacks a summary
+- `ChangesView` owns the comparison page: a passive info row (shield icon,
+  `已自动保存 N 个快照（最多保留 3 个）· 不读取文件内容`; no buttons or
+  switches), then either the comparison content or the first-snapshot state.
+  When `previous.skippedCount != current.skippedCount`, a compact info / amber
+  note directly under the summary explains whether coverage became more
+  complete (`占用增量可能包含上次未能读取的内容`) or skipped more items
+  (`占用可能被低估，差值仅供参考`). Comparison content stacks a summary
   card (signed total delta, baseline timestamp, before → after totals, file /
   directory count deltas), an adaptive grid of category delta tiles, two
   `SnapshotDiffCard`s (folder and largest-file increases / decreases, max 5
@@ -586,8 +592,8 @@ button is disabled for the scan root / mount points and goes through
   a non-comparable warning fallback and footnotes that interpolate the
   capture thresholds / caps from `ScanSnapshot` and the retention limit from
   `SnapshotStore`. The first-snapshot state shows the current scan preview
-  (totals, counts, skipped count, category tiles) and a guidance message that
-  adapts to the toggle and saved state.
+  (totals, counts, skipped count, category tiles) and a guidance message;
+  only a failed save shows a passive `本次未保存` pill.
 - `ScanningView` shows live counters and the current path from `ScanProgress`.
 - `AnalyzeView` owns the breadcrumb / view switcher / search field row, the
   summary bar, the content card, the inspector, the search overlay and the

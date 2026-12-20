@@ -21,6 +21,7 @@ enum AppRoute: Equatable {
     case overview
     case analyze
     case insights
+    case changes
     case cleanup
 }
 

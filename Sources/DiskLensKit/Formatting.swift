@@ -50,6 +50,16 @@ public enum ByteFormat {
     }
 }
 
+/// Signed byte formatting for scan comparisons, e.g. `+1.5 GB` or `-320 MB`.
+public enum SignedByteFormat {
+    public static func string(_ delta: Int64) -> String {
+        if delta == 0 { return "0 B" }
+        if delta > 0 { return "+" + ByteFormat.string(UInt64(delta)) }
+        let magnitude = delta == Int64.min ? UInt64(Int64.max) + 1 : UInt64(-delta)
+        return "-" + ByteFormat.string(magnitude)
+    }
+}
+
 public enum PercentageFormat {
     public static func string(_ fraction: Double) -> String {
         guard fraction.isFinite, fraction > 0 else { return "0%" }
@@ -61,11 +71,19 @@ public enum PercentageFormat {
     }
 }
 
+/// Signed integer formatting for scan comparisons, e.g. `+12` or `-3`.
+public enum SignedCountFormat {
+    public static func string(_ delta: Int) -> String {
+        if delta == 0 { return "0" }
+        return delta > 0 ? "+" + CountFormat.string(delta) : CountFormat.string(delta)
+    }
+}
+
 public enum CountFormat {
     /// Adds thousands separators without allocating a NumberFormatter.
     public static func string(_ value: Int) -> String {
         let negative = value < 0
-        var digits = Array(String(abs(value)))
+        var digits = Array(String(value.magnitude))
         var output = ""
         var counter = 0
         while let last = digits.popLast() {
@@ -114,6 +132,26 @@ public enum DateFormat {
         guard let year = parts.year, let month = parts.month, let day = parts.day else { return "—" }
         if year == currentYear { return "\(month)月\(day)日" }
         return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
+    /// Date and time used for comparing snapshots: `今天 HH:mm`,
+    /// `昨天 HH:mm`, `M月d日 HH:mm` within the current year or
+    /// `yyyy年M月d日 HH:mm` otherwise.
+    public static func timestamp(_ date: Date, now: Date = Date()) -> String {
+        let calendar = Calendar.current
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "HH:mm"
+        let time = formatter.string(from: date)
+        if calendar.isDate(date, inSameDayAs: now) { return "今天 \(time)" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return "昨天 \(time)"
+        }
+        formatter.dateFormat = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+            ? "M月d日 HH:mm"
+            : "yyyy年M月d日 HH:mm"
+        return formatter.string(from: date)
     }
 
     public static func relative(_ date: Date, now: Date = Date()) -> String {

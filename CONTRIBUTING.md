@@ -118,8 +118,8 @@ Releases are cut from `main` and published automatically from a tag:
 3. Tag the commit and push the tag:
 
    ```bash
-   git tag -a v1.4.0 -m "DiskLens 1.4.0"
-   git push origin v1.4.0
+   git tag -a v1.5.0 -m "DiskLens 1.5.0"
+   git push origin v1.5.0
    ```
 
 4. `.github/workflows/release.yml` then checks that the tag matches `VERSION`,
@@ -127,10 +127,10 @@ Releases are cut from `main` and published automatically from a tag:
    image, packs the zipped app, writes `SHA256SUMS.txt`, and publishes a
    GitHub Release titled `DiskLens <version>` with `scripts/release_notes.sh`
    output (Chinese changelog section + `docs/release-footer.md`) as release
-   notes. Tags with a hyphen (for example `v1.4.0-beta.1`) are published as
+   notes. Tags with a hyphen (for example `v1.5.0-beta.1`) are published as
    pre-releases.
 
-Preview the release notes locally with `./scripts/release_notes.sh 1.4.0`.
+Preview the release notes locally with `./scripts/release_notes.sh 1.5.0`.
 
 ## Pull requests
 

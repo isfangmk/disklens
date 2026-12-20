@@ -425,12 +425,14 @@ public enum SnapshotStoreError: Error, LocalizedError {
     }
 }
 
-/// Stores snapshots as one compact JSON file each in a caller-provided
-/// directory. The store is intentionally dumb: it keeps the newest
-/// `retentionLimit` snapshots per root and ignores unreadable or incompatible
+/// Stores one record per scan as a compact JSON file in a caller-provided
+/// directory. The store keeps only the newest `retentionLimit` records per
+/// root (default 1: the last scan) and ignores unreadable or incompatible
 /// files rather than failing the whole list.
 public final class SnapshotStore {
-    public static let defaultRetentionLimit = 3
+    /// Only the newest record (the last scan) is kept by default, so the next
+    /// scan compares against the immediately preceding scan.
+    public static let defaultRetentionLimit = 1
 
     public let directoryURL: URL
     public let retentionLimit: Int

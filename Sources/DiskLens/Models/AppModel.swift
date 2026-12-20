@@ -15,20 +15,10 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var route: AppRoute = .overview
-    /// Whether completed scans are saved as metadata snapshots for later
-    /// comparison. Persisted in UserDefaults; toggling on records the current
-    /// scan when it has not been saved yet.
-    @Published var snapshotsEnabled: Bool {
-        didSet {
-            guard oldValue != snapshotsEnabled else { return }
-            UserDefaults.standard.set(snapshotsEnabled, forKey: Self.snapshotsEnabledKey)
-            if snapshotsEnabled, !isCurrentSnapshotSaved, currentSnapshot != nil {
-                saveCurrentSnapshot()
-            }
-        }
-    }
 
-    // Scan history snapshots for the current scan root (newest first)
+    // Scan history snapshots for the current scan root (newest first).
+    // Snapshots are captured, saved and rotated automatically after every
+    // completed scan; there are no user-facing snapshot controls.
     @Published private(set) var snapshotHistory: [ScanSnapshot] = []
     @Published private(set) var currentSnapshot: ScanSnapshot?
     @Published private(set) var snapshotComparison: SnapshotComparison?
@@ -84,7 +74,6 @@ final class AppModel: ObservableObject {
 
     private static let selectedVolumeKey = "disklens.selectedVolume.v1"
     private static let historyKey = "disklens.scanHistory.v1"
-    private static let snapshotsEnabledKey = "disklens.snapshots.enabled.v1"
     private static let snapshotDisplayFolderLimit = 5
     private static let snapshotDisplayFileLimit = 5
 
@@ -94,8 +83,10 @@ final class AppModel: ObservableObject {
         self.launchOverridesPending = options.hasResultOverrides
         self.launchRouteOverridePending = options.initialRoute != nil
         self.snapshotStore = SnapshotStore(directoryURL: SnapshotStore.defaultDirectoryURL())
-        let storedSnapshotsEnabled = UserDefaults.standard.object(forKey: Self.snapshotsEnabledKey) as? Bool
-        self.snapshotsEnabled = storedSnapshotsEnabled ?? true
+        // Create the app-support folder before the first scan so its parent
+        // directories are never counted as new after the first snapshot save.
+        try? FileManager.default.createDirectory(at: snapshotStore.directoryURL,
+                                                 withIntermediateDirectories: true)
 
         volumes = Self.loadVolumes()
         quickLocations = QuickLocation.catalog()
@@ -252,7 +243,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func startScan(url: URL, displayName: String? = nil, asVolume: Bool? = nil) {
+    func startScan(url: URL, displayName: String? = nil, asVolume: Bool? = nil,
+                   returnToRoute: AppRoute? = nil) {
         let standardized = url.standardizedFileURL
         let path = standardized.path
         guard FileManager.default.fileExists(atPath: path) else {
@@ -283,6 +275,10 @@ final class AppModel: ObservableObject {
         if path == "/" {
             options.skipPaths = ["/System/Volumes", "/Volumes", "/dev", "/private/var/vm"]
         }
+        if let snapshotSkip = ownSnapshotSkipPath(forRoot: path),
+           !options.skipPaths.contains(snapshotSkip) {
+            options.skipPaths.append(snapshotSkip)
+        }
 
         let task = DiskScanTask.start(rootPath: path,
                                       displayName: name,
@@ -296,7 +292,8 @@ final class AppModel: ObservableObject {
                             targetURL: standardized,
                             displayName: name,
                             isVolumeTarget: isVolumeTarget,
-                            previousRoute: previousRouteBeforeScan)
+                            previousRoute: previousRouteBeforeScan,
+                            returnToRoute: returnToRoute)
         })
         scanTask = task
         withAnimation(.easeInOut(duration: 0.22)) {
@@ -304,11 +301,34 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// DiskLens's own app-support folder (`.../Application Support/DiskLens`,
+    /// which holds the snapshots) is app metadata, not user data. Skipping it
+    /// whenever it lies strictly inside the scanned root keeps snapshot JSON
+    /// files and their parent folders out of totals, counts, largest-file
+    /// lists and comparisons, so a plain rescan never reports its own saved
+    /// snapshot as new data. Scanning that folder itself as the root is still
+    /// allowed.
+    private func ownSnapshotSkipPath(forRoot rootPath: String) -> String? {
+        let rootURL = URL(fileURLWithPath: rootPath).standardizedFileURL
+        let supportURL = snapshotStore.directoryURL.deletingLastPathComponent().standardizedFileURL
+        let roots = Set([rootURL.path, rootURL.resolvingSymlinksInPath().path])
+        let supportPaths = Set([supportURL.path, supportURL.resolvingSymlinksInPath().path])
+        for root in roots {
+            for support in supportPaths where support != root {
+                if root == "/" || support.hasPrefix(root + "/") {
+                    return supportURL.resolvingSymlinksInPath().path
+                }
+            }
+        }
+        return nil
+    }
+
     private func finishScan(result: Result<ScanResult, ScanError>,
                             targetURL: URL,
                             displayName: String,
                             isVolumeTarget: Bool,
-                            previousRoute: AppRoute) {
+                            previousRoute: AppRoute,
+                            returnToRoute: AppRoute?) {
         scanTask = nil
         isScanning = false
         endScanActivity()
@@ -340,6 +360,12 @@ final class AppModel: ObservableObject {
                 // Launch automation opens its page immediately so screenshots
                 // and checks do not depend on a transition animation.
                 route = launchRoute
+            } else if let returnToRoute {
+                // Rescanning from a tool page keeps the user there instead of
+                // bouncing through Space Analysis.
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    route = returnToRoute
+                }
             } else {
                 withAnimation(.easeInOut(duration: 0.25)) {
                     route = .analyze
@@ -379,10 +405,19 @@ final class AppModel: ObservableObject {
     }
 
     func rescan() {
+        // Rescanning from a tool page returns to that page once the fresh
+        // result is ready; other entry points keep landing on analysis.
+        let returnRoute: AppRoute?
+        switch route {
+        case .insights, .changes, .cleanup: returnRoute = route
+        case .overview, .analyze: returnRoute = nil
+        }
         if let result = scanResult {
-            startScan(url: result.rootURL, displayName: result.displayName)
+            startScan(url: result.rootURL, displayName: result.displayName,
+                      returnToRoute: returnRoute)
         } else if let path = lastScanTargetPath {
-            startScan(url: URL(fileURLWithPath: path), displayName: lastScanDisplayName)
+            startScan(url: URL(fileURLWithPath: path), displayName: lastScanDisplayName,
+                      returnToRoute: returnRoute)
         } else {
             scanSelectedVolume()
         }
@@ -729,10 +764,6 @@ final class AppModel: ObservableObject {
 
     // MARK: Scan snapshots
 
-    var canClearSnapshots: Bool {
-        !snapshotHistory.isEmpty || isCurrentSnapshotSaved
-    }
-
     private func mergeCurrentSnapshotIntoHistory() {
         guard let current = currentSnapshot else { return }
         var combined = snapshotHistory.filter { $0.id != current.id }
@@ -744,25 +775,21 @@ final class AppModel: ObservableObject {
         snapshotHistory = Array(combined.prefix(snapshotStore.retentionLimit))
     }
 
-    /// Captures the current scan and, when enabled, persists it. A previous
-    /// snapshot for the same root becomes the comparison baseline.
+    /// Captures the current scan and persists it automatically. A previous
+    /// snapshot for the same root becomes the comparison baseline; older
+    /// snapshots beyond the store's retention limit are pruned by `save`.
     private func prepareSnapshots(for scan: ScanResult) {
         let current = ScanSnapshot.capture(from: scan)
         currentSnapshot = current
-        let stored = snapshotStore.snapshots(forRootPath: current.rootPath)
-        snapshotHistory = stored
-        if snapshotsEnabled {
-            do {
-                try snapshotStore.save(current)
-                isCurrentSnapshotSaved = true
-                mergeCurrentSnapshotIntoHistory()
-            } catch {
-                isCurrentSnapshotSaved = false
-                showToast("无法保存本次快照：\(error.localizedDescription)",
-                          symbol: "exclamationmark.triangle.fill", style: .error)
-            }
-        } else {
+        snapshotHistory = snapshotStore.snapshots(forRootPath: current.rootPath)
+        do {
+            try snapshotStore.save(current)
+            isCurrentSnapshotSaved = true
+            mergeCurrentSnapshotIntoHistory()
+        } catch {
             isCurrentSnapshotSaved = false
+            showToast("无法保存本次快照：\(error.localizedDescription)",
+                      symbol: "exclamationmark.triangle.fill", style: .error)
         }
         refreshSnapshotComparison()
     }
@@ -782,37 +809,6 @@ final class AppModel: ObservableObject {
             SnapshotComparator.compare(previous: $0, current: current,
                                        folderLimit: Self.snapshotDisplayFolderLimit,
                                        fileLimit: Self.snapshotDisplayFileLimit)
-        }
-    }
-
-    /// Saves the scan currently shown, if it is not saved yet.
-    func saveCurrentSnapshot() {
-        guard !isCurrentSnapshotSaved, let current = currentSnapshot else { return }
-        do {
-            try snapshotStore.save(current)
-            isCurrentSnapshotSaved = true
-            mergeCurrentSnapshotIntoHistory()
-            refreshSnapshotComparison()
-            showToast("已保存当前扫描快照", symbol: "camera.fill", style: .success)
-        } catch {
-            showToast("无法保存快照：\(error.localizedDescription)",
-                      symbol: "exclamationmark.triangle.fill", style: .error)
-        }
-    }
-
-    /// Deletes all stored snapshots for the current root. The in-memory scan
-    /// stays available and can be recorded again manually or on the next scan.
-    func clearSnapshots() {
-        guard let current = currentSnapshot else { return }
-        do {
-            try snapshotStore.deleteAll(forRootPath: current.rootPath)
-            snapshotHistory = []
-            isCurrentSnapshotSaved = false
-            snapshotComparison = nil
-            showToast("已清除此位置的快照记录", symbol: "trash.fill", style: .success)
-        } catch {
-            showToast("无法清除快照：\(error.localizedDescription)",
-                      symbol: "exclamationmark.triangle.fill", style: .error)
         }
     }
 

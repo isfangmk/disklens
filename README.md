@@ -40,29 +40,25 @@ DiskLens 是一款为 macOS 打造的原生磁盘空间分析应用：**C 语言
 
 ## 界面预览
 
-| 概览（深色） | 全盘分析完成后 |
+| 概览（深色） | 概览 · 扫描完成（含扫描覆盖横幅） |
 | --- | --- |
 | ![概览](docs/screenshots/overview.png) | ![概览·已分析](docs/screenshots/overview-analyzed.png) |
 
-| 矩形树图 | 旭日图 |
+| 空间分析 · 矩形树图 | 空间分析 · 列表与检视器 |
 | --- | --- |
-| ![矩形树图](docs/screenshots/treemap.png) | ![旭日图](docs/screenshots/sunburst.png) |
+| ![矩形树图](docs/screenshots/treemap.png) | ![列表](docs/screenshots/list.png) |
 
-| 列表视图 + 检视器 | 当前文件夹 Top 100 大文件 |
+| 文件洞察（类型分布） | 变化对比（两次扫描快照） |
 | --- | --- |
-| ![列表](docs/screenshots/list.png) | ![大文件](docs/screenshots/large-files.png) |
+| ![文件洞察](docs/screenshots/insights.png) | ![变化对比](docs/screenshots/changes.png) |
 
-| 文件夹内搜索 | 悬停占用提示 |
+| 扫描覆盖详情 | 清理建议 |
 | --- | --- |
-| ![搜索](docs/screenshots/search.png) | ![悬停提示](docs/screenshots/tooltip.png) |
+| ![扫描覆盖详情](docs/screenshots/coverage.png) | ![清理建议](docs/screenshots/cleanup.png) |
 
-| 移入废纸篓确认 | 扫描进行中（浅色） |
+| 浅色主题 · 概览 | 浅色主题 · 矩形树图 |
 | --- | --- |
-| ![移到废纸篓确认](docs/screenshots/delete-confirm.png) | ![扫描中](docs/screenshots/scanning-light.png) |
-
-| 浅色主题 · 概览 | 浅色主题 · 矩形树图 | 浅色主题 · 列表 |
-| --- | --- | --- |
-| ![浅色概览](docs/screenshots/overview-light.png) | ![浅色树图](docs/screenshots/treemap-light.png) | ![浅色列表](docs/screenshots/list-light.png) |
+| ![浅色概览](docs/screenshots/overview-light.png) | ![浅色树图](docs/screenshots/treemap-light.png) |
 
 ## 功能说明
 

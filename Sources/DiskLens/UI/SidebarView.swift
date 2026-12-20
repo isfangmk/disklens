@@ -28,7 +28,7 @@ struct SidebarView: View {
 
     private func navigate(_ route: AppRoute) {
         if route == .analyze && model.scanResult == nil && !model.isScanning { return }
-        if route == .cleanup && model.scanResult == nil { return }
+        if (route == .insights || route == .cleanup) && model.scanResult == nil { return }
         withAnimation(.easeInOut(duration: 0.2)) {
             model.route = route
         }
@@ -59,6 +59,13 @@ struct SidebarView: View {
                                isBusy: model.isScanning,
                                badge: model.isScanning ? "扫描中" : model.scanResult.map { ByteFormat.string($0.totalAllocated) },
                                action: { navigate(.analyze) })
+                SidebarNavItem(title: "文件洞察",
+                               symbol: "chart.bar.xaxis",
+                               isActive: model.route == .insights,
+                               isDisabled: model.scanResult == nil,
+                               isBusy: model.isScanning && model.scanResult != nil,
+                               badge: insightsBadge,
+                               action: { navigate(.insights) })
                 SidebarNavItem(title: "清理建议",
                                symbol: "sparkles",
                                isActive: model.route == .cleanup,
@@ -69,6 +76,12 @@ struct SidebarView: View {
             }
             .padding(.horizontal, 12)
         }
+    }
+
+    private var insightsBadge: String? {
+        guard model.scanResult != nil else { return nil }
+        let stats = model.fileTypeStatistics()
+        return stats.isEmpty ? nil : "\(stats.breakdowns.count) 类"
     }
 
     private var cleanupBadge: String? {

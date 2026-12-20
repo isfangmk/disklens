@@ -20,7 +20,29 @@ enum AppVersion {
 enum AppRoute: Equatable {
     case overview
     case analyze
+    case insights
     case cleanup
+}
+
+enum InsightsSection: String, CaseIterable, Identifiable {
+    case types
+    case time
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .types: return "类型分布"
+        case .time: return "时间筛选"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .types: return "square.grid.2x2.fill"
+        case .time: return "clock.arrow.circlepath"
+        }
+    }
 }
 
 enum ExplorerViewMode: String, CaseIterable, Identifiable {

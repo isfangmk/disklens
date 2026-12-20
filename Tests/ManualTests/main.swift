@@ -68,17 +68,47 @@ final class SyntheticTreeBuilder {
     }
 
     @discardableResult
-    func addDirectory(_ path: String) -> FileNode {
+    func addDirectory(_ path: String, modifiedAt: Date? = nil) -> FileNode {
         let parts = path.split(separator: "/").map(String.init)
         var parent = root
-        for part in parts {
+        for (index, part) in parts.enumerated() {
             if let existing = existingChild(named: part, of: parent) {
                 parent = existing
             } else {
-                parent = addNode(name: part, to: parent, isDirectory: true, size: 0, modifiedAt: nil)
+                let date = index == parts.count - 1 ? modifiedAt : nil
+                parent = addNode(name: part, to: parent, isDirectory: true, size: 0, modifiedAt: date)
             }
         }
         return parent
+    }
+
+    /// Adds a directory carrying `FileNodeFlags.package`, matching how the
+    /// scanner marks `.app`, `.framework` and similar bundles.
+    @discardableResult
+    func addPackage(_ path: String, modifiedAt: Date? = nil) -> FileNode {
+        let parts = path.split(separator: "/").map(String.init)
+        precondition(!parts.isEmpty, "package path required")
+        var parent = root
+        for dir in parts.dropLast() {
+            if let existing = existingChild(named: dir, of: parent) {
+                parent = existing
+            } else {
+                parent = addNode(name: dir, to: parent, isDirectory: true, size: 0, modifiedAt: nil)
+            }
+        }
+        if let existing = existingChild(named: parts.last!, of: parent) {
+            return existing
+        }
+        let node = FileNode(id: nextID, name: parts.last!,
+                            flags: FileNodeFlags.directory | FileNodeFlags.package,
+                            errorCode: 0, depth: parent.depth + 1,
+                            logicalSize: 0, allocatedSize: 0, fileCount: 0,
+                            ownLogicalSize: 0, ownAllocatedSize: 0,
+                            parent: parent, rootURL: nil, modifiedAt: modifiedAt)
+        nextID += 1
+        nodes.append(node)
+        parent.attach(node)
+        return node
     }
 
     @discardableResult
@@ -689,6 +719,345 @@ do {
     check(result.search("photo", in: albumNode).isEmpty, "removed scope folder yields no hits")
     checkEqual(result.search("photo").map { $0.name }, ["Photo.PNG", "photo-copy.png"], "global search skips removed subtree")
     checkEqual(result.search("photo", in: result.root).map { $0.name }, ["Photo.PNG", "photo-copy.png"], "root-scoped search skips removed subtree")
+}
+
+// MARK: - File type statistics
+
+section("File type statistics")
+do {
+    // Name classification is case-insensitive, uses only the final extension
+    // and never treats dotfiles or names without an extension as typed files.
+    checkEqual(FileCategory.classify(fileName: "Photo.HEIC"), .images, "image extension is case-insensitive")
+    checkEqual(FileCategory.classify(fileName: "clip.M2TS"), .video, "video extension")
+    checkEqual(FileCategory.classify(fileName: "song.flac"), .audio, "audio extension")
+    checkEqual(FileCategory.classify(fileName: "report.pdf"), .documents, "document extension")
+    checkEqual(FileCategory.classify(fileName: "main.swift"), .code, "code extension")
+    checkEqual(FileCategory.classify(fileName: "archive.tar.zst"), .archives, "last extension wins")
+    checkEqual(FileCategory.classify(fileName: "installer.DMG"), .diskImages, "disk image extension")
+    checkEqual(FileCategory.classify(fileName: "README"), .other, "missing extension")
+    checkEqual(FileCategory.classify(fileName: ".bashrc"), .other, "dotfile without extension")
+    checkEqual(FileCategory.classify(fileName: "file."), .other, "trailing dot")
+    checkEqual(FileCategory.classify(fileName: "font.ttf"), .other, "unknown extension")
+
+    let builder = SyntheticTreeBuilder(path: "/Users/tester")
+    let photo = builder.addFile("Pictures/photo.JPG", size: 1_000)
+    let raw = builder.addFile("Pictures/raw.dng", size: 500)
+    let zeroPhoto = builder.addFile("Pictures/zero.png", size: 0)
+    let document = builder.addFile("Docs/report.pdf", size: 700)
+    let code = builder.addFile("Code/main.swift", size: 300)
+    let archive = builder.addFile("Downloads/backup.TAR.GZ", size: 2_000)
+    let diskImage = builder.addFile("Downloads/installer.DMG", size: 400)
+    let readme = builder.addFile("README", size: 100)
+    let dotfile = builder.addFile("sub/.bashrc", size: 50)
+    let video = builder.addFile("Movies/clip.mov", size: 900)
+    let audio = builder.addFile("Music/song.flac", size: 250)
+    builder.addDirectory("EmptyFolder")
+    let safari = builder.addPackage("Applications/Safari.app")
+    let safariBinary = builder.addFile("Applications/Safari.app/Contents/MacOS/Safari", size: 5_000)
+    let safariIcon = builder.addFile("Applications/Safari.app/Contents/Resources/icon.png", size: 800)
+    let result = builder.result()
+
+    let stats = FileTypeAnalyzer.statistics(for: result)
+    checkEqual(stats.totalBytes, 12_000, "statistics count every non-empty byte")
+    checkEqual(stats.totalBytes, result.totalAllocated, "statistics bytes match the scan total")
+    checkEqual(stats.totalItems, 11, "statistics count files and packages, not directories")
+    checkEqual(stats.limitPerCategory, FileTypeAnalyzer.defaultLimitPerCategory, "default per-category limit")
+    checkEqual(stats.breakdowns.map { $0.category },
+               [.applications, .archives, .images, .video, .documents,
+                .diskImages, .code, .audio, .other],
+               "categories sorted by bytes, then fixed order")
+    checkClose(stats.breakdowns.reduce(0.0) { $0 + $1.share }, 1.0,
+               accuracy: 0.0001, "category shares sum to 1")
+    checkEqual(stats.breakdown(for: .images)?.bytes, 1_500, "image bytes")
+    checkEqual(stats.breakdown(for: .images)?.itemCount, 2, "zero-byte image ignored")
+    checkEqual(stats.breakdown(for: .images)?.topItems.map { $0.id }, [photo.id, raw.id],
+               "image top items ordered by size")
+    checkEqual(stats.breakdown(for: .other)?.bytes, 150, "other bytes")
+    checkEqual(stats.breakdown(for: .other)?.topItems.map { $0.id }, [readme.id, dotfile.id],
+               "other top items")
+    checkEqual(stats.breakdown(for: .documents)?.topItems.first?.id, document.id, "document item")
+    checkEqual(stats.breakdown(for: .code)?.topItems.first?.id, code.id, "code item")
+    checkEqual(stats.breakdown(for: .archives)?.topItems.first?.id, archive.id, "archive item")
+    checkEqual(stats.breakdown(for: .diskImages)?.topItems.first?.id, diskImage.id, "disk image item")
+    checkEqual(stats.breakdown(for: .video)?.topItems.first?.id, video.id, "video item")
+    checkEqual(stats.breakdown(for: .audio)?.topItems.first?.id, audio.id, "audio item")
+    let applications = stats.breakdown(for: .applications)
+    checkEqual(applications?.bytes, safari.size, "package counts once by its rolled-up size")
+    checkEqual(applications?.itemCount, 1, "package is a single application item")
+    check(applications?.topItems.first === safari, "package node is the application top item")
+    check(FileCategory.classify(node: safari) == .applications, "package node classification")
+    check(!stats.breakdowns.flatMap { $0.topItems }.contains { $0 === safariBinary || $0 === safariIcon },
+          "package contents are not counted a second time")
+    check(!stats.breakdowns.flatMap { $0.topItems }.contains { $0 === zeroPhoto },
+          "zero-byte files never become top items")
+
+    let repeated = FileTypeAnalyzer.statistics(for: result)
+    checkEqual(repeated.breakdowns.map { $0.category }, stats.breakdowns.map { $0.category },
+               "category statistics are deterministic")
+    checkEqual(repeated.breakdowns.flatMap { $0.topItems.map { $0.id } },
+               stats.breakdowns.flatMap { $0.topItems.map { $0.id } },
+               "top items are deterministic")
+
+    check(result.remove(archive), "remove an archived file")
+    let afterRemoval = FileTypeAnalyzer.statistics(for: result)
+    check(afterRemoval.breakdown(for: .archives) == nil, "empty category disappears after removal")
+    checkEqual(afterRemoval.totalBytes, 10_000, "removal lowers type totals")
+    checkEqual(afterRemoval.totalItems, 10, "removal lowers type item count")
+    checkEqual(afterRemoval.totalBytes, result.totalAllocated, "removal keeps type totals in sync")
+
+    // Per-category limits keep the largest items and break ties by node id.
+    let tieBuilder = SyntheticTreeBuilder(path: "/tmp/insight-ties")
+    let firstTie = tieBuilder.addFile("b.unknown", size: 500)
+    let secondTie = tieBuilder.addFile("a.unknown", size: 500)
+    let bigger = tieBuilder.addFile("c.unknown", size: 900)
+    let tieResult = tieBuilder.result()
+    let limited = FileTypeAnalyzer.statistics(for: tieResult, limitPerCategory: 2)
+    checkEqual(limited.breakdown(for: .other)?.topItems.map { $0.id }, [bigger.id, firstTie.id],
+               "per-category limit and id tie-break")
+    check(!limited.breakdown(for: .other)!.topItems.contains { $0 === secondTie },
+          "larger tie id is dropped from the category")
+    checkEqual(limited.breakdown(for: .other)?.itemCount, 3, "limit does not change item count")
+    let unlimited = FileTypeAnalyzer.statistics(for: tieResult, limitPerCategory: 0)
+    check(unlimited.breakdowns.allSatisfy { $0.topItems.isEmpty }, "zero limit keeps no top items")
+    checkEqual(unlimited.limitPerCategory, 0, "zero limit is reported")
+
+    let emptyStats = FileTypeAnalyzer.statistics(for: SyntheticTreeBuilder(path: "/tmp/insight-empty").result())
+    check(emptyStats.isEmpty, "empty scan has no categories")
+    checkEqual(emptyStats.totalBytes, 0, "empty scan has no bytes")
+    checkEqual(emptyStats.totalItems, 0, "empty scan has no items")
+    checkEqual(emptyStats.breakdowns.count, 0, "empty scan has no breakdowns")
+}
+
+// MARK: - Time filters
+
+section("Time filters")
+do {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let day: TimeInterval = 86_400
+    let oldTime = now.addingTimeInterval(-400 * day)
+    let builder = SyntheticTreeBuilder(path: "/Users/tester")
+
+    let recent7Boundary = builder.addFile("recent-7-boundary.png", size: 100,
+                                          modifiedAt: now.addingTimeInterval(-7 * day))
+    let recent7Inside = builder.addFile("recent-7-inside.png", size: 900,
+                                        modifiedAt: now.addingTimeInterval(-(7 * day - 1)))
+    let recent7Outside = builder.addFile("recent-8.png", size: 500,
+                                         modifiedAt: now.addingTimeInterval(-(7 * day + 1)))
+    let recent30Inside = builder.addFile("recent-30.png", size: 200,
+                                         modifiedAt: now.addingTimeInterval(-30 * day))
+    let recent30Outside = builder.addFile("recent-31.png", size: 250,
+                                          modifiedAt: now.addingTimeInterval(-(30 * day + 1)))
+    let halfYearBoundary = builder.addFile("half-year-boundary.png", size: 300,
+                                           modifiedAt: now.addingTimeInterval(-180 * day))
+    let olderHalfYear = builder.addFile("older-half-year.png", size: 350,
+                                        modifiedAt: now.addingTimeInterval(-(180 * day + 1)))
+    let yearBoundary = builder.addFile("year-boundary.png", size: 400,
+                                       modifiedAt: now.addingTimeInterval(-365 * day))
+    let olderYear = builder.addFile("older-year.png", size: 110_000_000,
+                                    modifiedAt: now.addingTimeInterval(-(365 * day + 1)))
+    let largeExact = builder.addFile("large-exact.png", size: 100_000_000,
+                                     modifiedAt: now.addingTimeInterval(-(365 * day + 2)))
+    let largeRecent = builder.addFile("large-recent.png", size: 200_000_000,
+                                      modifiedAt: now.addingTimeInterval(-10 * day))
+    let noModification = builder.addFile("no-mtime.png", size: 120_000_000, modifiedAt: nil)
+    let zeroOld = builder.addFile("zero-old.png", size: 0, modifiedAt: oldTime)
+    let oldDirectory = builder.addDirectory("OldFolder", modifiedAt: oldTime)
+    let removedOld = builder.addFile("removed-old.png", size: 120_000_000, modifiedAt: oldTime)
+    let result = builder.result()
+    check(result.remove(removedOld), "remove a time fixture file")
+
+    // Exact boundaries: recent windows are inclusive, "older than" windows are
+    // strict, and large-and-old requires both conditions strictly.
+    check(FileTimeQuery.matches(recent7Boundary, filter: .recent7Days, now: now),
+          "7-day boundary is inclusive")
+    check(!FileTimeQuery.matches(recent7Outside, filter: .recent7Days, now: now),
+          "just outside 7 days")
+    check(FileTimeQuery.matches(recent30Inside, filter: .recent30Days, now: now),
+          "30-day boundary is inclusive")
+    check(!FileTimeQuery.matches(recent30Outside, filter: .recent30Days, now: now),
+          "just outside 30 days")
+    check(!FileTimeQuery.matches(halfYearBoundary, filter: .olderThan180Days, now: now),
+          "180-day boundary is not older")
+    check(FileTimeQuery.matches(olderHalfYear, filter: .olderThan180Days, now: now),
+          "just older than 180 days")
+    check(!FileTimeQuery.matches(yearBoundary, filter: .olderThanOneYear, now: now),
+          "365-day boundary is not older")
+    check(FileTimeQuery.matches(olderYear, filter: .olderThanOneYear, now: now),
+          "just older than a year")
+    check(!FileTimeQuery.matches(largeExact, filter: .largeAndOld, now: now),
+          "exactly 100 MB is not large")
+    check(FileTimeQuery.matches(olderYear, filter: .largeAndOld, now: now),
+          "large and old matches")
+    check(FileTimeQuery.matches(largeExact, filter: .largeAndOld, now: now,
+                                largeFileMinimumSize: 99_000_000),
+          "large threshold is injectable")
+    check(!FileTimeQuery.matches(noModification, filter: .recent30Days, now: now),
+          "missing modification time never matches")
+    check(!FileTimeQuery.matches(zeroOld, filter: .olderThanOneYear, now: now),
+          "zero-byte file never matches")
+    check(!FileTimeQuery.matches(oldDirectory, filter: .olderThanOneYear, now: now),
+          "directories never match")
+    check(!FileTimeQuery.matches(removedOld, filter: .olderThanOneYear, now: now),
+          "removed files never match")
+
+    let recent7 = FileTimeQuery.files(.recent7Days, in: result, now: now)
+    checkEqual(recent7.files.map { $0.id }, [recent7Inside.id, recent7Boundary.id],
+               "recent 7 days ranking")
+    checkEqual(recent7.totalBytes, 1_000, "recent 7 days total")
+    checkEqual(recent7.totalCount, 2, "recent 7 days count")
+    check(!recent7.isTruncated, "recent 7 days not truncated")
+
+    let recent30 = FileTimeQuery.files(.recent30Days, in: result, now: now)
+    checkEqual(recent30.files.map { $0.id },
+               [largeRecent.id, recent7Inside.id, recent7Outside.id, recent30Inside.id, recent7Boundary.id],
+               "recent 30 days ranking")
+    checkEqual(recent30.totalBytes, 200_001_700, "recent 30 days total")
+    checkEqual(recent30.totalCount, 5, "recent 30 days count")
+
+    let olderHalf = FileTimeQuery.files(.olderThan180Days, in: result, now: now)
+    checkEqual(olderHalf.files.map { $0.id },
+               [olderYear.id, largeExact.id, yearBoundary.id, olderHalfYear.id],
+               "older than 180 days ranking")
+    checkEqual(olderHalf.totalBytes, 210_000_750, "older than 180 days total")
+    checkEqual(olderHalf.totalCount, 4, "older than 180 days count")
+
+    let olderYearResult = FileTimeQuery.files(.olderThanOneYear, in: result, now: now)
+    checkEqual(olderYearResult.files.map { $0.id }, [olderYear.id, largeExact.id],
+               "older than a year ranking")
+    checkEqual(olderYearResult.totalBytes, 210_000_000, "older than a year total")
+    checkEqual(olderYearResult.totalCount, 2, "older than a year count")
+
+    let largeAndOld = FileTimeQuery.files(.largeAndOld, in: result, now: now)
+    checkEqual(largeAndOld.files.map { $0.id }, [olderYear.id], "large and old ranking")
+    checkEqual(largeAndOld.totalBytes, 110_000_000, "large and old total")
+    checkEqual(largeAndOld.totalCount, 1, "large and old count")
+
+    let limited = FileTimeQuery.files(.olderThan180Days, in: result, now: now, limit: 1)
+    checkEqual(limited.files.map { $0.id }, [olderYear.id], "time query honors limit")
+    checkEqual(limited.totalBytes, 210_000_750, "limit does not change total bytes")
+    checkEqual(limited.totalCount, 4, "limit does not change total count")
+    check(limited.isTruncated, "limited result reports truncation")
+
+    let zeroLimit = FileTimeQuery.files(.olderThan180Days, in: result, now: now, limit: 0)
+    check(zeroLimit.files.isEmpty, "zero limit keeps no files")
+    checkEqual(zeroLimit.totalBytes, 210_000_750, "zero limit keeps total bytes")
+    checkEqual(zeroLimit.totalCount, 4, "zero limit keeps total count")
+    check(zeroLimit.isTruncated, "zero limit reports truncation")
+
+    let repeated = FileTimeQuery.files(.olderThan180Days, in: result, now: now)
+    checkEqual(repeated.files.map { $0.id }, olderHalf.files.map { $0.id },
+               "time query is deterministic")
+
+    check(result.remove(largeExact), "remove an old large file")
+    let afterRemoval = FileTimeQuery.files(.olderThanOneYear, in: result, now: now)
+    checkEqual(afterRemoval.files.map { $0.id }, [olderYear.id], "removal updates time query")
+    checkEqual(afterRemoval.totalBytes, 110_000_000, "removal updates time totals")
+    checkEqual(afterRemoval.totalCount, 1, "removal updates time count")
+
+    // Size ties fall back to the smaller node id, and totals cover matches
+    // beyond the displayed limit.
+    let tieBuilder = SyntheticTreeBuilder(path: "/tmp/time-ties")
+    let firstTie = tieBuilder.addFile("b.bin", size: 500, modifiedAt: oldTime)
+    let secondTie = tieBuilder.addFile("a.bin", size: 500, modifiedAt: oldTime)
+    let bigger = tieBuilder.addFile("c.bin", size: 600, modifiedAt: oldTime)
+    let tieResult = FileTimeQuery.files(.olderThanOneYear, in: tieBuilder.result(),
+                                        now: now, limit: 2)
+    checkEqual(tieResult.files.map { $0.id }, [bigger.id, firstTie.id],
+               "time query size and id tie-break")
+    checkEqual(tieResult.totalBytes, 1_600, "time query total across all matches")
+    checkEqual(tieResult.totalCount, 3, "time query count across all matches")
+    check(tieResult.isTruncated, "time query truncation with ties")
+    check(!tieResult.files.contains { $0 === secondTie }, "larger tie id is dropped first")
+}
+
+// MARK: - File insights (real fixture)
+
+section("File insights (fixture)")
+do {
+    let now = Date()
+    let day: TimeInterval = 86_400
+    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("disklens-insights-\(UUID().uuidString)", isDirectory: true)
+    let fm = FileManager.default
+    let app = root.appendingPathComponent("Demo.app", isDirectory: true)
+    let resources = app.appendingPathComponent("Contents/Resources", isDirectory: true)
+    let pictures = root.appendingPathComponent("Pictures", isDirectory: true)
+    let codeDir = root.appendingPathComponent("Code", isDirectory: true)
+    let movies = root.appendingPathComponent("Movies", isDirectory: true)
+    try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+    try fm.createDirectory(at: pictures, withIntermediateDirectories: true)
+    try fm.createDirectory(at: codeDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: movies, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    let recentPhoto = root.appendingPathComponent("Pictures/recent.jpg")
+    let codeFile = root.appendingPathComponent("Code/main.swift")
+    let oldMovie = root.appendingPathComponent("Movies/old.mov")
+    let infoPlist = app.appendingPathComponent("Contents/Info.plist")
+    let icon = resources.appendingPathComponent("icon.png")
+    let zeroFile = root.appendingPathComponent("zero.txt")
+    try Data(count: 4_096).write(to: recentPhoto)
+    try Data(count: 1_024).write(to: codeFile)
+    try Data(count: 8_192).write(to: oldMovie)
+    try Data(count: 512).write(to: infoPlist)
+    try Data(count: 2_048).write(to: icon)
+    try Data(count: 0).write(to: zeroFile)
+    setModificationTime(recentPhoto.path, to: now)
+    setModificationTime(codeFile.path, to: now.addingTimeInterval(-2 * day))
+    setModificationTime(oldMovie.path, to: now.addingTimeInterval(-400 * day))
+    setModificationTime(infoPlist.path, to: now.addingTimeInterval(-500 * day))
+    setModificationTime(icon.path, to: now.addingTimeInterval(-400 * day))
+    setModificationTime(pictures.path, to: now.addingTimeInterval(-400 * day))
+
+    guard let result = scanSync(root.path),
+          let appNode = result.node(atPath: app.path),
+          let recentPhotoNode = result.node(atPath: recentPhoto.path),
+          let codeFileNode = result.node(atPath: codeFile.path),
+          let oldMovieNode = result.node(atPath: oldMovie.path),
+          let infoNode = result.node(atPath: infoPlist.path),
+          let iconNode = result.node(atPath: icon.path) else {
+        print("  ✗ insights fixture scan failed")
+        exit(1)
+    }
+
+    let stats = FileTypeAnalyzer.statistics(for: result)
+    checkEqual(stats.totalBytes, result.totalAllocated, "fixture type bytes match scan total")
+    checkEqual(stats.totalItems, 4, "fixture counts files and the app package once")
+    let applications = stats.breakdown(for: .applications)
+    checkEqual(applications?.bytes, appNode.size, "fixture package rolls up its contents")
+    checkEqual(applications?.itemCount, 1, "fixture package is one item")
+    check(applications?.topItems.first === appNode, "fixture package is the application top item")
+    checkEqual(stats.breakdown(for: .images)?.topItems.map { $0.id }, [recentPhotoNode.id],
+               "fixture package image is not counted as a loose image")
+    checkEqual(stats.breakdown(for: .video)?.topItems.map { $0.id }, [oldMovieNode.id],
+               "fixture video item")
+    checkEqual(stats.breakdown(for: .code)?.topItems.map { $0.id }, [codeFileNode.id],
+               "fixture code item")
+    check(stats.breakdown(for: .other) == nil, "fixture zero-byte file is ignored")
+
+    let recent = FileTimeQuery.files(.recent7Days, in: result, now: now)
+    checkEqual(Set(recent.files.map { $0.name }), Set(["recent.jpg", "main.swift"]),
+               "fixture recent files")
+    checkEqual(recent.totalCount, 2, "fixture recent count")
+
+    let old = FileTimeQuery.files(.olderThanOneYear, in: result, now: now)
+    checkEqual(Set(old.files.map { $0.name }), Set(["old.mov", "Info.plist", "icon.png"]),
+               "fixture old files include package contents")
+    checkEqual(old.totalCount, 3, "fixture old count")
+    checkEqual(old.totalBytes, oldMovieNode.size + infoNode.size + iconNode.size,
+               "fixture old total")
+    check(FileTimeQuery.files(.largeAndOld, in: result, now: now).files.isEmpty,
+          "fixture has no large old files")
+
+    check(result.remove(appNode), "fixture remove app package")
+    let afterRemoval = FileTypeAnalyzer.statistics(for: result)
+    check(afterRemoval.breakdown(for: .applications) == nil, "fixture application category disappears")
+    checkEqual(afterRemoval.totalBytes, result.totalAllocated, "fixture type totals stay in sync")
+    checkEqual(afterRemoval.totalItems, 3, "fixture package contents are removed too")
+    let oldAfterRemoval = FileTimeQuery.files(.olderThanOneYear, in: result, now: now)
+    checkEqual(oldAfterRemoval.files.map { $0.id }, [oldMovieNode.id],
+               "fixture removing a package removes its contents from time queries")
+    checkEqual(oldAfterRemoval.totalCount, 1, "fixture time count after package removal")
 }
 
 // MARK: - Cleanup advisor

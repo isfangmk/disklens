@@ -17,6 +17,7 @@ Sources/
 │   ├── FileNode.swift            reference-type tree node
 │   ├── ScanResult.swift          lookup table, queries, removal bookkeeping
 │   ├── CleanupAdvisor.swift      path-whitelist cleanup rules over a ScanResult
+│   ├── FileInsights.swift        extension-based category statistics and modification-time filters
 │   ├── TreemapLayout.swift       squarified nested treemap layout
 │   ├── SunburstLayout.swift      annular sunburst layout
 │   └── Formatting.swift          byte / percentage / count / duration / date formatting
@@ -27,7 +28,7 @@ Sources/
     │   ├── AppTypes.swift        value types (routes, volumes, quick locations, history, toasts)
     │   └── LaunchOptions.swift   DISKLENS_* automation options
     └── UI/                       theme, components, sidebar, top bar, overview, scanning, cleanup,
-                                  treemap, sunburst, list / large files, inspector, analyze view
+                                  insights, treemap, sunburst, list / large files, inspector, analyze view
 ```
 
 Dependency direction is strictly one-way:
@@ -212,6 +213,67 @@ Rules are a fixed whitelist relative to an injectable `homeDirectory` (default
   The advisor never offers deletion for `.viewOnly`; the UI only exposes
   "open Trash" there.
 
+### File insights (`FileInsights.swift`)
+
+All insight queries reuse metadata already captured by the scan (names,
+allocated sizes, modification times). They make no filesystem calls, read no
+file contents and never classify by content/UTI.
+
+**Categories (`FileCategory`, `FileTypeAnalyzer`)**
+
+| Category | Example extensions / rule |
+| --- | --- |
+| 图像 | `jpg`, `jpeg`, `png`, `gif`, `webp`, `heic`, `raw`, `dng`, `psd`, `svg`, … |
+| 视频 | `mp4`, `mov`, `mkv`, `avi`, `webm`, `m4v`, … |
+| 音频 | `mp3`, `wav`, `flac`, `aac`, `m4a`, `ogg`, … |
+| 文稿 | `pdf`, `txt`, `md`, `rtf`, `doc(x)`, `xls(x)`, `ppt(x)`, `csv`, `pages`, `epub`, … |
+| 代码与配置 | `swift`, `js`, `tsx`, `py`, `go`, `rs`, `c`, `cpp`, `sh`, `json`, `yml`, `xml`, `plist`, … |
+| 压缩包 | `zip`, `rar`, `7z`, `tar`, `gz`, `bz2`, `xz`, `zst`, … |
+| 磁盘映像与安装包 | `dmg`, `iso`, `img`, `pkg`, `mpkg`, `vmdk`, `vhd` |
+| 应用与包 | Package directories (`.app`, `.framework`, `.photoslibrary`, …) counted once as a whole |
+| 其他 | Everything else, including extensionless files, dotfiles and unknown extensions |
+
+- Matching uses the lowercased extension after the last dot; a leading dot
+  with no other dot (`.bashrc`) or a trailing dot has no extension. The
+  per-pass extension cache keeps classification O(1) amortized while walking
+  the tree.
+- `FileTypeAnalyzer.statistics(for:limitPerCategory:)` (default 20) walks the
+  live tree iteratively. Plain directories are traversed but not counted;
+  package directories record their own allocated size and item count as
+  `.applications` and their children are not traversed, so package contents
+  are not double-counted. Live regular files with size > 0 are recorded;
+  zero-size files and removed nodes are ignored.
+- Categories are sorted by bytes descending, then by the fixed declaration
+  order above. `share` is `bytes / totalBytes` across all counted categories
+  (0…1); `totalItems` counts files plus whole packages. Each category keeps
+  the largest `limitPerCategory` nodes with a bounded min-heap; ranking is
+  larger allocated size first, ties by smaller node id. Removed nodes stay
+  out of the heap and the returned breakdowns compare by value semantics
+  (identity on retained nodes).
+
+**Time filters (`FileTimeFilter`, `FileTimeQuery`)**
+
+Only live regular files with `size > 0` and a non-nil `modifiedAt` can match;
+files inside packages are included like in search and largest-files.
+
+| Preset | Condition (now = query time) |
+| --- | --- |
+| `recent7Days` | `modifiedAt >= now - 7 days` (inclusive) |
+| `recent30Days` | `modifiedAt >= now - 30 days` (inclusive) |
+| `olderThan180Days` | `modifiedAt < now - 180 days` (strict) |
+| `olderThanOneYear` | `modifiedAt < now - 365 days` (strict) |
+| `largeAndOld` | `size > 100,000,000` bytes and `modifiedAt < now - 365 days` (both strict) |
+
+- `FileTimeQuery.files(_:in:now:limit:largeFileMinimumSize:)` scans the flat
+  `ScanResult.nodes` table once, summing all matching bytes and count, and
+  keeps the largest `limit` (default 100) matches using the same bounded
+  min-heap / tie-break rule as categories. `FileTimeFilterResult` exposes the
+  full totals together with the ranked (possibly truncated) list.
+- Thresholds and windows are constants and injectable parameters so tests
+  can place files exactly on each boundary. The app caches a result per
+  `(dataVersion, filter)` for 5 minutes and recomputes if the clock moved
+  backwards or the cache expired.
+
 ### Layout engines
 
 **Treemap (`TreemapLayoutEngine`)**
@@ -285,21 +347,32 @@ One `ObservableObject` owns everything user-visible:
 
 | Group | State |
 | --- | --- |
-| Navigation | `route` (`.overview` / `.analyze` / `.cleanup`), `viewMode`, `currentFolderID`, `selectedNodeID`, `searchText` |
+| Navigation | `route` (`.overview` / `.analyze` / `.insights` / `.cleanup`), `viewMode`, `currentFolderID`, `selectedNodeID`, `searchText` |
+| Insights | `insightsSection` (`.types` / `.time`, default `.types`), `insightsCategory: FileCategory?`, `insightsTimeFilter` (default `.recent30Days`) |
 | Scanning | `isScanning`, `progress`, `scanningDisplayName`, `scanningRootPath`, `scanResult`, `dataVersion` |
 | System | `volumes`, `selectedVolumeID`, `quickLocations`, `sidebarLocations`, `history` |
 | Feedback | `toast`, `pendingDelete`, `isDropTargeted` |
 
 - `dataVersion` increments whenever the scan result changes (new scan or a
   removal). Derived caches — layout caches, `largestFiles(in:)`,
-  `searchResults`, and `cachedCleanup` — key on it (the large-file cache also
-  keys on the folder id), so no view has to observe deep tree mutations.
+  `searchResults`, `cachedCleanup`, `cachedTypeStatistics` and
+  `cachedTimeFilter` — key on it (the large-file cache also keys on the
+  folder id; the time-filter cache also keys on the filter and a 300 s
+  timestamp), so no view has to observe deep tree mutations.
 - The cleanup cache stores the advisor's suggestions for the current
   `dataVersion`; `finishScan` and `finishRemoval` clear it, so the sidebar
   badge, CleanupView and totals recompute after every scan or deletion.
   `cleanupTotalSize` is the sum of the cached suggestions' `totalSize`.
-- `selectVolume` returns from `.cleanup` to the overview just like it does
-  from `.analyze` when another volume is picked.
+  Insight caches are cleared in the same two places, and
+  `fileTypeStatistics()` / `fileTimeFilterResult(_:)` recompute lazily, so
+  the insights sidebar badge (`N 类`), top-bar subtitle, category cards and
+  time-filter list all follow deletions automatically.
+- `selectVolume` returns from `.insights` or `.cleanup` to the overview just
+  like it does from `.analyze` when another volume is picked.
+- `locate(_:)` resolves the node by id against the current result (rejecting
+  removed/foreign nodes), delegates navigation to `openSearchResult` (which
+  sets the breadcrumb parent folder and selection) and switches to the list
+  view of `.analyze`.
 - `startScan` increments a generation counter before cancelling the previous
   task; callbacks carrying a stale generation are ignored. This makes the
   progress/completion callbacks from cancelled or replaced scans harmless.
@@ -309,13 +382,15 @@ One `ObservableObject` owns everything user-visible:
   trimmed query)` because view bodies re-evaluate on hover, selection and
   resize; navigating to another folder re-scopes the active search.
 - `finishScan` routes to the analysis view on success unless the one-shot
-  `DISKLENS_ROUTE` override selects `.overview` or `.cleanup`; on cancellation
-  it returns to the route the user came from, keeping any earlier result.
+  `DISKLENS_ROUTE` override selects `.overview`, `.insights` or `.cleanup`;
+  on cancellation it returns to the route the user came from, keeping any
+  earlier result. `applyLaunchOverrides` applies the optional insight
+  section / category / time-filter launch state once.
 
 ### Delete flow
 
 ```
-Inspector / context menu / CleanupView row
+Inspector / context menu / CleanupView / InsightsView row
         │  requestDelete(node) → pendingDelete
         ▼
 SwiftUI alert "移到废纸篓？"  ──取消──► pendingDelete = nil
@@ -382,6 +457,18 @@ button is disabled for the scan root / mount points and goes through
   calls `model.cleanupSuggestions()` so sidebar badge and page share one cached
   pass per `dataVersion`; deletion uses the normal confirmation alert and
   recomputes after removal.
+- `InsightsView` owns the insights page with a segmented `.types` / `.time`
+  switcher. The types section composes a summary bar (total categorized bytes,
+  stacked `CategoryShareBar` drawn on `Canvas`, category/item counts), an
+  adaptive `LazyVGrid` of category cards (icon, title, share, `UsageBar`,
+  bytes and item count) and a detail card listing the selected category's top
+  items via `LargeFileRow` (falling back to the first category when the
+  remembered one no longer exists). The time section shows five preset chips,
+  a matched-bytes / total-count summary and a ranked file list (up to 100)
+  using the same row, with a truncation pill and empty states. Rows reuse
+  `LargeFileRow`'s locate / reveal / delete actions and context menu; selecting
+  or deleting a row mutates `AppModel`, so cached statistics and badges refresh
+  on the next render. Both tabs fit 1180×760 and 1460×920 in dark and light.
 - `InspectorView` shows the selected node or, without selection, the current
   folder. Delete is disabled for the scan root and mount points.
 - The version badge in the sidebar is not hard-coded: `AppVersion.display`
@@ -393,11 +480,14 @@ button is disabled for the scan root / mount points and goes through
 ### Automation hooks (`LaunchOptions`)
 
 `LaunchOptions.fromEnvironment()` parses `DISKLENS_AUTOSCAN*`,
-`DISKLENS_VIEW`, `DISKLENS_FOLDER`, `DISKLENS_FOCUS`, `DISKLENS_SEARCH` and
-`DISKLENS_ROUTE` once at launch. `DISKLENS_ROUTE` accepts `overview`,
-`analyze` or `cleanup` and is stored as an optional `initialRoute`. Only
-autoscan starts work by itself; the other overrides are consumed exactly once
-after the first completed scan, so subsequent interactive scans are unaffected.
+`DISKLENS_VIEW`, `DISKLENS_FOLDER`, `DISKLENS_FOCUS`, `DISKLENS_SEARCH`,
+`DISKLENS_ROUTE` and the optional `DISKLENS_INSIGHTS_SECTION`,
+`DISKLENS_INSIGHTS_CATEGORY` and `DISKLENS_INSIGHTS_FILTER` overrides once at
+launch. `DISKLENS_ROUTE` accepts `overview`, `analyze`, `insights` or
+`cleanup` and is stored as an optional `initialRoute`; the insights overrides
+are applied with the post-scan result overrides. Only autoscan starts work by
+itself; the other overrides are consumed exactly once after the first
+completed scan, so subsequent interactive scans are unaffected.
 See the README for the table of variables.
 
 ## Testing strategy
@@ -405,7 +495,7 @@ See the README for the table of variables.
 | Layer | Where | How it runs |
 | --- | --- | --- |
 | C engine + kit + layouts | `Tests/ManualTests/main.swift` | `./scripts/test_kit.sh` — compiles C, kit and harness with plain `swiftc`/`clang`; used locally and in CI |
-| Same behaviours for Xcode / SwiftPM users | `Tests/DiskLensKitTests/DiskLensKitTests.swift`, `CleanupAdvisorTests.swift` | `swift test` (full Xcode toolchain); also run in CI and the release workflow |
+| Same behaviours for Xcode / SwiftPM users | `Tests/DiskLensKitTests/DiskLensKitTests.swift`, `CleanupAdvisorTests.swift`, `FileInsightsTests.swift` | `swift test` (full Xcode toolchain); also run in CI and the release workflow |
 | Build & bundle | `scripts/build_app.sh` + CI | Ad-hoc sign, `codesign --verify --deep --strict`, bundle sanity checks |
 | UI & automation | `DISKLENS_*` variables | Launch with `--env`, capture window screenshots, verify visually / with accessibility actions |
 
@@ -417,11 +507,17 @@ foreign-node rejection, treemap and sunburst layouts including aggregation
 limits, the complete `CleanupAdvisor` rule set (risk/action/totals, merged
 paths, boundary sizes and ages, top-20 limit, zero/missing/removed skipping,
 recomputation after removal, non-home scans, no Archives/Application
-Support/MobileSync matches, fixture-home scan), and task lifecycle
-(cancellation and non-blocking release). The XCTest target mirrors these
-checks, and the standalone harness adds optional `--bench` / `--bench-root /`
-flags for real-world benchmarks. CI runs `./scripts/test_kit.sh` followed by
-`swift test`, then builds and verifies the app bundle.
+Support/MobileSync matches, fixture-home scan), file-type statistics
+(classification of extensions/case/dotfiles/packages/plain directories/zero
+size/removed nodes, ordering and shares, top-K limits and id tie-breaks,
+empty result), time filters (exact inclusive/strict boundaries for all five
+presets, large-file minimum, nil modifiedAt, directories/removed nodes,
+ranking/truncation and totals, recomputation after removal, real fixture
+scan), and task lifecycle (cancellation and non-blocking release). The XCTest
+target mirrors these checks, and the standalone harness adds optional
+`--bench` / `--bench-root /` flags for real-world benchmarks. CI runs
+`./scripts/test_kit.sh` followed by `swift test`, then builds and verifies the
+app bundle.
 
 ## Design trade-offs
 
@@ -451,3 +547,13 @@ flags for real-world benchmarks. CI runs `./scripts/test_kit.sh` followed by
   selects the top 100 by size for the current folder; switching to "oldest
   modified" reorders just those items in memory, so the curated set and its
   cost stay the same.
+- **File categories are extension-only**: no content inspection or UTI
+  lookup keeps insight passes pure metadata reads and cheap over ~900k
+  entries. Package directories count once as `.applications` (rather than
+  classifying their internals), matching the rest of the app where packages
+  are opaque; the trade-off is that loose resources inside a package only
+  surface in time filters, search and largest files.
+- **Insights ranking breaks ties by node id**: the bounded heap shared by
+  category top-K and time-filter results compares size first, then the
+  stable, locale-independent node id. This avoids localized-name comparison
+  on every candidate while remaining deterministic across runs.

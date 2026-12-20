@@ -29,6 +29,9 @@ final class AppModel: ObservableObject {
     @Published var currentFolderID: Int? = 0
     @Published var viewMode: ExplorerViewMode = .treemap
     @Published var searchText: String = ""
+    @Published var insightsSection: InsightsSection = .types
+    @Published var insightsCategory: FileCategory?
+    @Published var insightsTimeFilter: FileTimeFilter = .recent30Days
 
     @Published var history: [ScanHistoryEntry] = []
     @Published var quickLocations: [QuickLocation] = []
@@ -49,6 +52,8 @@ final class AppModel: ObservableObject {
     private var cachedLargestFiles: (version: Int, folderID: Int, items: [FileNode])?
     private var cachedSearch: (version: Int, folderID: Int, query: String, items: [FileNode])?
     private var cachedCleanup: (version: Int, items: [CleanupSuggestion])?
+    private var cachedTypeStatistics: (version: Int, stats: FileTypeStatistics)?
+    private var cachedTimeFilter: (version: Int, filter: FileTimeFilter, computedAt: Date, result: FileTimeFilterResult)?
     private let cleanupAdvisor = CleanupAdvisor()
     private var activeScanIsVolume: Bool = false
 
@@ -156,7 +161,7 @@ final class AppModel: ObservableObject {
 
     func selectVolume(_ volume: VolumeInfo) {
         selectedVolumeID = volume.id
-        if route == .analyze || route == .cleanup {
+        if route == .analyze || route == .insights || route == .cleanup {
             // Show the overview for the newly picked volume. The previous scan
             // stays available from the sidebar.
             withAnimation(.easeInOut(duration: 0.22)) {
@@ -289,6 +294,8 @@ final class AppModel: ObservableObject {
             cachedLargestFiles = nil
             cachedSearch = nil
             cachedCleanup = nil
+            cachedTypeStatistics = nil
+            cachedTimeFilter = nil
             selectedNodeID = nil
             currentFolderID = scan.root.id
             searchText = ""
@@ -301,9 +308,14 @@ final class AppModel: ObservableObject {
                 selectedVolumeID = containing.id
             }
             applyLaunchOverrides(to: scan)
-            let targetRoute: AppRoute = consumeLaunchRouteOverride() ?? .analyze
-            withAnimation(.easeInOut(duration: 0.25)) {
-                route = targetRoute
+            if let launchRoute = consumeLaunchRouteOverride() {
+                // Launch automation opens its page immediately so screenshots
+                // and checks do not depend on a transition animation.
+                route = launchRoute
+            } else {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    route = .analyze
+                }
             }
         case .failure(.cancelled):
             withAnimation(.easeInOut(duration: 0.22)) {
@@ -467,6 +479,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Jumps from an insight row to the file in the list view of its parent
+    /// folder, selecting it and scrolling it into view.
+    func locate(_ node: FileNode) {
+        guard let live = scanResult?.node(id: node.id), !live.isRemoved else { return }
+        openSearchResult(live)
+        withAnimation(.easeInOut(duration: 0.22)) {
+            viewMode = .list
+            route = .analyze
+        }
+    }
+
     /// Search hits for the current query inside `folder` (the folder shown in
     /// the breadcrumb; `nil` falls back to the scan root). SwiftUI re-evaluates
     /// view bodies often (hover, selection, window resize), so the subtree
@@ -500,6 +523,39 @@ final class AppModel: ObservableObject {
         let items = result.largestFiles(in: target, limit: limit)
         cachedLargestFiles = (dataVersion, target.id, items)
         return items
+    }
+
+    // MARK: File insights
+
+    /// Category shares and largest items for the current scan. Cached per
+    /// `dataVersion` because the sidebar badge, top bar and page all read it.
+    func fileTypeStatistics() -> FileTypeStatistics {
+        guard let result = scanResult else { return .empty }
+        if let cached = cachedTypeStatistics, cached.version == dataVersion {
+            return cached.stats
+        }
+        let stats = FileTypeAnalyzer.statistics(for: result)
+        cachedTypeStatistics = (dataVersion, stats)
+        return stats
+    }
+
+    /// Files matching a modification-time preset. The scan walks the node
+    /// table once, so the result is cached per `dataVersion` and filter for a
+    /// short while (the time windows are day-scale, but "now" still moves).
+    func fileTimeFilterResult(_ filter: FileTimeFilter) -> FileTimeFilterResult {
+        guard let result = scanResult else {
+            return FileTimeFilterResult(filter: filter, files: [], totalBytes: 0, totalCount: 0)
+        }
+        let now = Date()
+        if let cached = cachedTimeFilter, cached.version == dataVersion, cached.filter == filter {
+            let age = now.timeIntervalSince(cached.computedAt)
+            if age >= 0 && age < 300 {
+                return cached.result
+            }
+        }
+        let filtered = FileTimeQuery.files(filter, in: result, now: now)
+        cachedTimeFilter = (dataVersion, filter, now, filtered)
+        return filtered
     }
 
     // MARK: Cleanup advisor
@@ -676,6 +732,8 @@ final class AppModel: ObservableObject {
         cachedLargestFiles = nil
         cachedSearch = nil
         cachedCleanup = nil
+        cachedTypeStatistics = nil
+        cachedTimeFilter = nil
         showToast(toastText, symbol: "trash.fill", style: .success)
     }
 
@@ -737,6 +795,15 @@ final class AppModel: ObservableObject {
         }
         if let search = launchOptions.searchText {
             searchText = search
+        }
+        if let section = launchOptions.insightsSection {
+            insightsSection = section
+        }
+        if let category = launchOptions.insightsCategory {
+            insightsCategory = category
+        }
+        if let filter = launchOptions.insightsFilter {
+            insightsTimeFilter = filter
         }
     }
 

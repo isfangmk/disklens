@@ -1332,6 +1332,13 @@ do {
                      directoriesTruncated: false, filesTruncated: false)
     }
 
+    checkEqual(SnapshotStore.defaultRetentionLimit, 1, "default retention keeps only the last scan record")
+    let defaultStore = SnapshotStore(directoryURL: directory.appendingPathComponent("last-only", isDirectory: true))
+    try defaultStore.save(makeSnapshot(root: rootA, total: 10, at: base))
+    try defaultStore.save(makeSnapshot(root: rootA, total: 20, at: base.addingTimeInterval(1)))
+    checkEqual(defaultStore.snapshots(forRootPath: rootA).map { $0.totalAllocated }, [20],
+               "default store keeps only the latest scan as the next baseline")
+
     let first = makeSnapshot(root: rootA, total: 100, at: base)
     let second = makeSnapshot(root: rootA, total: 200, at: base.addingTimeInterval(1))
     let third = makeSnapshot(root: rootA, total: 300, at: base.addingTimeInterval(2), tagged: true)

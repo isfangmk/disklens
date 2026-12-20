@@ -92,14 +92,11 @@ struct SidebarView: View {
     }
 
     private var changesBadge: String? {
-        guard model.scanResult != nil else { return nil }
-        if let comparison = model.snapshotComparison, comparison.hasChanges {
+        guard model.scanResult != nil, let comparison = model.snapshotComparison else { return nil }
+        if comparison.hasChanges {
             return comparison.totalDelta == 0 ? "有变化" : SignedByteFormat.string(comparison.totalDelta)
         }
-        if model.isCurrentSnapshotSaved || !model.snapshotHistory.isEmpty {
-            return "\(max(model.snapshotHistory.count, 1)) 个快照"
-        }
-        return nil
+        return "无变化"
     }
 
     private var cleanupBadge: String? {

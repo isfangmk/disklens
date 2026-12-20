@@ -52,11 +52,7 @@ struct ChangesView: View {
     // MARK: - Passive info line
 
     private var infoLine: String {
-        let retention = SnapshotStore.defaultRetentionLimit
-        if model.snapshotHistory.isEmpty {
-            return "快照自动保存 · 每个位置保留最近 \(retention) 个 · 不读取文件内容"
-        }
-        return "已自动保存 \(model.snapshotHistory.count) 个快照（最多保留 \(retention) 个）· 不读取文件内容"
+        "仅与上次扫描对比 · 只记录占用、分类与路径元数据，不读取文件内容"
     }
 
     private var infoRow: some View {
@@ -71,7 +67,7 @@ struct ChangesView: View {
             Spacer(minLength: 0)
         }
         .frame(height: 32)
-        .help("快照在每次扫描后自动保存并自动保留最近 \(SnapshotStore.defaultRetentionLimit) 个，只记录占用、分类与路径元数据，不读取文件内容，也不离开本机")
+        .help("每次扫描会在本机记录占用、分类与路径元数据，只保留最近一次用于与下次扫描对比；不读取文件内容，也不离开本机")
     }
 
     // MARK: - Comparison summary
@@ -116,17 +112,17 @@ struct ChangesView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text("与 \(DateFormat.timestamp(comparison.previous.createdAt)) 的快照对比")
+                    Text("与上次扫描对比")
                         .font(.dl(12.5, .semibold))
                         .foregroundColor(theme.textPrimary)
                         .lineLimit(1)
                     if !comparison.hasChanges {
                         PillLabel(text: "无变化", color: theme.accent)
                     } else if !model.isCurrentSnapshotSaved {
-                        PillLabel(text: "本次未保存", color: theme.amber)
+                        PillLabel(text: "本次未记录", color: theme.amber)
                     }
                 }
-                Text("\(ByteFormat.string(comparison.previous.totalAllocated)) → \(ByteFormat.string(comparison.current.totalAllocated)) · 本次扫描 \(DateFormat.timestamp(comparison.current.createdAt))")
+                Text("\(ByteFormat.string(comparison.previous.totalAllocated)) → \(ByteFormat.string(comparison.current.totalAllocated)) · 上次 \(DateFormat.timestamp(comparison.previous.createdAt)) · 本次 \(DateFormat.timestamp(comparison.current.createdAt))")
                     .font(.dl(10.5, .regular))
                     .foregroundColor(theme.textSecondary)
                     .lineLimit(1)
@@ -272,7 +268,7 @@ struct ChangesView: View {
                          decreases: comparison.folderDecreases,
                          increaseTitle: "增长",
                          decreaseTitle: "减少",
-                         emptyText: "这两个快照之间没有文件夹变化",
+                         emptyText: "与上次扫描相比没有文件夹变化",
                          rowContent: { SnapshotFolderDiffRow(delta: $0) })
     }
 
@@ -284,7 +280,7 @@ struct ChangesView: View {
                          decreases: comparison.fileDecreases,
                          increaseTitle: "增长",
                          decreaseTitle: "减少",
-                         emptyText: "这两个快照之间没有大文件变化",
+                         emptyText: "与上次扫描相比没有大文件变化",
                          rowContent: { SnapshotFileDiffRow(delta: $0) })
     }
 
@@ -293,7 +289,7 @@ struct ChangesView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(theme.amber)
-            Text("这两个快照来自不同的扫描位置，无法直接比较。")
+            Text("这两次扫描来自不同的位置，无法直接比较。")
                 .font(.dl(12.5, .medium))
                 .foregroundColor(theme.textSecondary)
             Spacer(minLength: 0)
@@ -314,11 +310,11 @@ struct ChangesView: View {
     private func firstSnapshotState(result: ScanResult, current: ScanSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 14) {
-                IconTile(symbol: model.isCurrentSnapshotSaved ? "camera.fill" : "camera.badge.ellipsis",
-                         rgb: RGBColor(0x60A5FA),
+                IconTile(symbol: model.isCurrentSnapshotSaved ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
+                         rgb: model.isCurrentSnapshotSaved ? RGBColor(0x60A5FA) : RGBColor(0xFBBF24),
                          size: 42, corner: 12, iconScale: 0.46)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(model.isCurrentSnapshotSaved ? "已记录首个快照" : "还没有可对比的快照")
+                    Text(model.isCurrentSnapshotSaved ? "已记录本次扫描" : "本次扫描未能记录")
                         .font(.dl(17, .bold))
                         .foregroundColor(theme.textPrimary)
                     Text(firstSnapshotMessage(result: result))
@@ -329,10 +325,10 @@ struct ChangesView: View {
                 }
                 Spacer(minLength: 8)
                 if !model.isCurrentSnapshotSaved {
-                    PillLabel(text: "本次未保存",
+                    PillLabel(text: "本次未记录",
                               symbol: "clock.fill",
                               color: theme.amber)
-                        .help("本次快照写入失败；重新扫描时会自动重试")
+                        .help("本次扫描记录写入失败；重新扫描时会自动重试")
                 }
             }
             .padding(16)
@@ -352,15 +348,15 @@ struct ChangesView: View {
 
     private func firstSnapshotMessage(result: ScanResult) -> String {
         if model.isCurrentSnapshotSaved {
-            return "下次重新扫描「\(result.displayName)」后，这里会显示总占用、分类、文件夹与最大文件的变化。"
+            return "下次重新扫描「\(result.displayName)」后，这里会显示与本次扫描相比的总占用、分类、文件夹与最大文件变化。"
         }
-        return "本次快照未能保存；重新扫描「\(result.displayName)」时会自动重试。"
+        return "本次扫描记录未能保存；重新扫描「\(result.displayName)」时会自动重试。"
     }
 
     private func currentSnapshotPreview(_ snapshot: ScanSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("本次扫描快照")
+                Text("本次扫描概览")
                     .font(.dl(13.5, .bold))
                     .foregroundColor(theme.textPrimary)
                 Text(DateFormat.timestamp(snapshot.createdAt))
@@ -461,7 +457,7 @@ struct ChangesView: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 Text("目录比较一级目录与占用 ≥ \(ByteFormat.string(ScanSnapshot.defaultDirectoryMinimumSize)) 的目录（最多记录 \(CountFormat.string(ScanSnapshot.defaultDirectoryLimit)) 个）；文件只记录最大的 \(CountFormat.string(ScanSnapshot.defaultLargestFileLimit)) 项。单侧出现的条目可能是新增、删除或跨过阈值。")
-                Text("快照在扫描完成时记录，不读取文件内容；每个位置保留最近 \(SnapshotStore.defaultRetentionLimit) 个快照。删除或移动文件后请重新扫描以更新对比。")
+                Text("每次扫描完成时仅在本地记录占用、分类与路径元数据，只保留最近一次用于与下次扫描对比，不读取文件内容。删除或移动文件后请重新扫描以更新对比。")
             }
             .font(.dl(10.5, .regular))
             .foregroundColor(theme.textTertiary)
@@ -615,7 +611,7 @@ struct SnapshotFolderDiffRow: View {
             return "仅本次出现 · 现 \(ByteFormat.string(delta.currentSize ?? 0))"
         }
         if delta.isRemoved {
-            return "仅基准出现 · 原 \(ByteFormat.string(delta.previousSize ?? 0))"
+            return "仅上次出现 · 原 \(ByteFormat.string(delta.previousSize ?? 0))"
         }
         return "\(ByteFormat.string(delta.previousSize ?? 0)) → \(ByteFormat.string(delta.currentSize ?? 0))"
     }
@@ -651,11 +647,11 @@ struct SnapshotFolderDiffRow: View {
     }
 
     private var folderHelp: String {
-        var text = "\(delta.path) · 较基准 \(SignedByteFormat.string(delta.delta))"
+        var text = "\(delta.path) · 较上次 \(SignedByteFormat.string(delta.delta))"
         if delta.isAdded {
-            text += " · 仅本次快照记录（可能是新增，或占用跨过 \(ByteFormat.string(ScanSnapshot.defaultDirectoryMinimumSize)) 记录阈值）"
+            text += " · 仅本次扫描记录（可能是新增，或占用跨过 \(ByteFormat.string(ScanSnapshot.defaultDirectoryMinimumSize)) 记录阈值）"
         } else if delta.isRemoved {
-            text += " · 仅基准快照记录（可能是已删除、移出扫描范围，或低于记录阈值）"
+            text += " · 仅上次扫描记录（可能是已删除、移出扫描范围，或低于记录阈值）"
         } else {
             text += " · \(ByteFormat.string(delta.previousSize ?? 0)) → \(ByteFormat.string(delta.currentSize ?? 0))"
         }
@@ -672,7 +668,7 @@ struct SnapshotFileDiffRow: View {
             return "仅本次出现 · \(ByteFormat.string(delta.currentSize ?? 0))"
         }
         if delta.isRemoved {
-            return "仅基准出现 · 原 \(ByteFormat.string(delta.previousSize ?? 0))"
+            return "仅上次出现 · 原 \(ByteFormat.string(delta.previousSize ?? 0))"
         }
         return "\(ByteFormat.string(delta.previousSize ?? 0)) → \(ByteFormat.string(delta.currentSize ?? 0))"
     }
@@ -708,12 +704,12 @@ struct SnapshotFileDiffRow: View {
     }
 
     private var fileHelp: String {
-        var text = "\(delta.path) · 较基准 \(SignedByteFormat.string(delta.delta))"
+        var text = "\(delta.path) · 较上次 \(SignedByteFormat.string(delta.delta))"
         let fileLimit = CountFormat.string(ScanSnapshot.defaultLargestFileLimit)
         if delta.isAdded {
-            text += " · 仅出现在本次快照的前 \(fileLimit) 大文件列表（可能是新增、超过大小阈值，或未进入基准列表）"
+            text += " · 仅出现在本次扫描的前 \(fileLimit) 大文件列表（可能是新增、超过大小阈值，或未进入上次列表）"
         } else if delta.isRemoved {
-            text += " · 仅出现在基准快照的前 \(fileLimit) 大文件列表（可能是已删除、移出扫描范围，或未进入本次列表）"
+            text += " · 仅出现在上次扫描的前 \(fileLimit) 大文件列表（可能是已删除、移出扫描范围，或未进入本次列表）"
         }
         if let modifiedAt = delta.modifiedAt {
             text += " · 修改于 \(DateFormat.shortDate(modifiedAt))"

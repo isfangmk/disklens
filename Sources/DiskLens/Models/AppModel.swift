@@ -16,10 +16,9 @@ final class AppModel: ObservableObject {
     }
     @Published var route: AppRoute = .overview
 
-    // Scan history snapshots for the current scan root (newest first).
-    // Snapshots are captured, saved and rotated automatically after every
-    // completed scan; there are no user-facing snapshot controls.
-    @Published private(set) var snapshotHistory: [ScanSnapshot] = []
+    // Last-scan record for the current root. It is captured automatically
+    // after every completed scan and used as the baseline for the next one;
+    // the UI only ever compares the current scan with the previous scan.
     @Published private(set) var currentSnapshot: ScanSnapshot?
     @Published private(set) var snapshotComparison: SnapshotComparison?
     @Published private(set) var isCurrentSnapshotSaved: Bool = false
@@ -762,48 +761,23 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: Scan snapshots
+    // MARK: Last-scan comparison
 
-    private func mergeCurrentSnapshotIntoHistory() {
-        guard let current = currentSnapshot else { return }
-        var combined = snapshotHistory.filter { $0.id != current.id }
-        combined.append(current)
-        combined.sort { lhs, rhs in
-            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
-            return lhs.id.uuidString < rhs.id.uuidString
-        }
-        snapshotHistory = Array(combined.prefix(snapshotStore.retentionLimit))
-    }
-
-    /// Captures the current scan and persists it automatically. A previous
-    /// snapshot for the same root becomes the comparison baseline; older
-    /// snapshots beyond the store's retention limit are pruned by `save`.
+    /// Captures the current scan and persists it as the record for the next
+    /// comparison. The previously stored record for the same root (if any) is
+    /// the comparison baseline; `save` keeps only the newest record.
     private func prepareSnapshots(for scan: ScanResult) {
         let current = ScanSnapshot.capture(from: scan)
         currentSnapshot = current
-        snapshotHistory = snapshotStore.snapshots(forRootPath: current.rootPath)
+        let previous = snapshotStore.snapshots(forRootPath: current.rootPath)
+            .first(where: { $0.id != current.id })
         do {
             try snapshotStore.save(current)
             isCurrentSnapshotSaved = true
-            mergeCurrentSnapshotIntoHistory()
         } catch {
             isCurrentSnapshotSaved = false
-            showToast("无法保存本次快照：\(error.localizedDescription)",
+            showToast("无法保存本次扫描记录：\(error.localizedDescription)",
                       symbol: "exclamationmark.triangle.fill", style: .error)
-        }
-        refreshSnapshotComparison()
-    }
-
-    private func refreshSnapshotComparison() {
-        guard let current = currentSnapshot else {
-            snapshotComparison = nil
-            return
-        }
-        let previous: ScanSnapshot?
-        if isCurrentSnapshotSaved {
-            previous = snapshotHistory.first(where: { $0.id != current.id })
-        } else {
-            previous = snapshotHistory.first
         }
         snapshotComparison = previous.map {
             SnapshotComparator.compare(previous: $0, current: current,

@@ -340,7 +340,7 @@ value logic:
   `NSHomeDirectory()/Library/Application Support/DiskLens/Snapshots`, so
   automation homes (`HOME` / `CFFIXED_USER_HOME`) keep their snapshots
   isolated. The store takes an injectable `directoryURL` and `retentionLimit`
-  (default 3, minimum 1).
+  (default 1: only the last scan record is kept, minimum 1).
 - Each snapshot is one pretty-printed, key-sorted JSON file named
   `snap-<fnv1a64(rootPath)>-<createdAt millis>-<short id>.json`. Timestamps
   use a custom ISO-8601 strategy that writes fractional seconds (milliseconds)
@@ -471,7 +471,7 @@ One `ObservableObject` owns everything user-visible:
 | --- | --- |
 | Navigation | `route` (`.overview` / `.analyze` / `.insights` / `.changes` / `.cleanup`), `viewMode`, `currentFolderID`, `selectedNodeID`, `searchText` |
 | Insights | `insightsSection` (`.types` / `.time`, default `.types`), `insightsCategory: FileCategory?`, `insightsTimeFilter` (default `.recent30Days`) |
-| Snapshots | `snapshotHistory: [ScanSnapshot]` (newest first for the current root), `currentSnapshot`, `snapshotComparison`, `isCurrentSnapshotSaved` — all managed automatically after each scan; there is no user-facing toggle, manual save or clear control |
+| Last-scan comparison | `currentSnapshot`, `snapshotComparison`, `isCurrentSnapshotSaved` — the record for the current scan and its comparison with the immediately preceding scan; managed automatically after each scan, with no user-facing controls or history list |
 | Scanning | `isScanning`, `progress`, `scanningDisplayName`, `scanningRootPath`, `scanResult`, `dataVersion` |
 | System | `volumes`, `selectedVolumeID`, `quickLocations`, `sidebarLocations`, `history` |
 | Feedback | `toast`, `pendingDelete`, `isDropTargeted` |
@@ -491,19 +491,21 @@ One `ObservableObject` owns everything user-visible:
   recompute lazily, so the insights sidebar badge (`N 类`), top-bar subtitle,
   category cards, time-filter list and overview coverage banner/sheet all
   follow deletions automatically.
-- Snapshot workflow (fully automatic): `init` creates `SnapshotStore` at
-  `SnapshotStore.defaultDirectoryURL()` and eagerly creates the app-support
-  folder so its parents are already part of the tree before the first scan.
-  After a successful scan `finishScan` calls `prepareSnapshots(for:)`: capture
-  `currentSnapshot`, load existing snapshots for the standardized root, save
-  the current snapshot (the store prunes beyond its 3-snapshot retention
-  limit), and merge it into `snapshotHistory` in memory sorted newest first —
-  without re-reading the files. `refreshSnapshotComparison()` compares
-  against the newest stored snapshot whose id differs from the current one,
-  requesting 5 folder and 5 file deltas per direction. If saving fails, the
-  scan remains usable, `isCurrentSnapshotSaved` stays false (the UI shows a
-  passive `本次未保存` pill and the next scan retries automatically) and an
-  error toast is shown. There are no toggle, manual-save or clear actions.
+- Last-scan comparison workflow (fully automatic, previous scan only): `init`
+  creates `SnapshotStore` at `SnapshotStore.defaultDirectoryURL()` and eagerly
+  creates the app-support folder so its parents are already part of the tree
+  before the first scan. After a successful scan `finishScan` calls
+  `prepareSnapshots(for:)`: capture `currentSnapshot`, read the stored record
+  for the standardized root (the newest record whose id differs from the
+  current one becomes the comparison baseline), then save the current record.
+  Because the store's default retention limit is 1, saving replaces the
+  previous record, so the next scan always compares against the immediately
+  preceding scan; users upgrading from a multi-record store keep the newest
+  old record as their baseline while older ones are pruned. The comparison
+  requests 5 folder and 5 file deltas per direction. If saving fails, the scan
+  remains usable, `isCurrentSnapshotSaved` stays false (the UI shows a passive
+  `本次未记录` pill and the next scan retries automatically) and an error toast
+  is shown. There are no toggle, manual-save, clear or history controls.
 - `selectVolume` returns from `.insights`, `.changes` or `.cleanup` to the
   overview just like it does from `.analyze` when another volume is picked.
 - `locate(_:)` resolves the node by id against the current result (rejecting
@@ -528,9 +530,12 @@ One `ObservableObject` owns everything user-visible:
   before. Cancellation or failure always returns to the previous route.
 - Sidebar badges for `.insights` and `.cleanup` compute lazily from cached
   queries; the `.changes` badge shows the signed total delta (or `有变化` when
-  other deltas are non-zero but the byte total ties), falling back to the
-  stored snapshot count. The top bar shows `基准 → 当前 · 变化 ±X` for
-  `.changes` and offers the same rescan button as other analysis pages.
+  other deltas are non-zero but the byte total ties), `无变化` when a
+  comparison exists and everything matches, and nothing on the first scan
+  (no previous record). The top bar shows `上次 → 本次 · 变化 ±X` (using
+  total-delta and count wording without the word snapshot) or
+  `尚无上次扫描可对比` for `.changes`, and offers the same rescan button as
+  other analysis pages.
 
 ### Delete flow
 
@@ -578,22 +583,24 @@ button is disabled for the scan root / mount points and goes through
   sample rows (copy full path with inline checkmark feedback) and a Full Disk
   Access card that opens System Settings via
   `x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`.
-- `ChangesView` owns the comparison page: a passive info row (shield icon,
-  `已自动保存 N 个快照（最多保留 3 个）· 不读取文件内容`; no buttons or
-  switches), then either the comparison content or the first-snapshot state.
-  When `previous.skippedCount != current.skippedCount`, a compact info / amber
-  note directly under the summary explains whether coverage became more
-  complete (`占用增量可能包含上次未能读取的内容`) or skipped more items
-  (`占用可能被低估，差值仅供参考`). Comparison content stacks a summary
-  card (signed total delta, baseline timestamp, before → after totals, file /
-  directory count deltas), an adaptive grid of category delta tiles, two
-  `SnapshotDiffCard`s (folder and largest-file increases / decreases, max 5
-  rows each direction with added / removed subtitles and explanatory tooltips),
-  a non-comparable warning fallback and footnotes that interpolate the
-  capture thresholds / caps from `ScanSnapshot` and the retention limit from
-  `SnapshotStore`. The first-snapshot state shows the current scan preview
-  (totals, counts, skipped count, category tiles) and a guidance message;
-  only a failed save shows a passive `本次未保存` pill.
+- `ChangesView` owns the comparison page and never mentions snapshots to the
+  user; everything is phrased as "last scan" vs "this scan". A passive info
+  row (shield icon, `仅与上次扫描对比 · 只记录占用、分类与路径元数据，不读取文件内容`;
+  no buttons or switches) sits above either the comparison content or the
+  first-scan state. When `previous.skippedCount != current.skippedCount`, a
+  compact blue / amber note directly under the summary explains whether
+  coverage became more complete (`占用增量可能包含上次未能读取的内容`) or
+  skipped more items (`占用可能被低估，差值仅供参考`). Comparison content
+  stacks a summary card (`与上次扫描对比`, baseline → current totals with the
+  previous and current timestamps, signed total delta, file / directory count
+  deltas; `无变化` pill when identical), an adaptive grid of category delta
+  tiles, two `SnapshotDiffCard`s (folder and largest-file increases /
+  decreases, max 5 rows each direction with `仅本次出现` / `仅上次出现`
+  subtitles and explanatory tooltips), a non-comparable warning fallback and
+  footnotes that interpolate the capture thresholds / caps from
+  `ScanSnapshot`. The first-scan state shows `已记录本次扫描` / a failed-save
+  variant (`本次未记录` pill) plus `本次扫描概览` (totals, counts, skipped
+  count, category tiles) and a guidance message for the next scan.
 - `ScanningView` shows live counters and the current path from `ScanProgress`.
 - `AnalyzeView` owns the breadcrumb / view switcher / search field row, the
   summary bar, the content card, the inspector, the search overlay and the
@@ -688,12 +695,13 @@ scan), scan snapshots (capture scope, category order, depth-1 priority and
 nested threshold / cap, file limits and truncation flags, empty tree,
 comparison ordering / limits / added-removed flags / identical / cross-root /
 extreme delta clamping, store round trip, millisecond ordering, retention per
-root, prefix isolation, corrupt / future-format files, single and bulk
-deletion, signed formatting and timestamp formatting), scan coverage
+root including the default single-record retention, prefix isolation,
+corrupt / future-format files, single and bulk deletion, signed formatting and
+timestamp formatting), scan coverage
 (classification of `EACCES`/`EPERM`/`ENOENT`/`EIO`/`ENOMEM`/unknown, located
 vs engine-only skips, `issueCount` formula, samples ordering / limit, clean
 and located-more-than-skipped cases), and task lifecycle (cancellation and
-non-blocking release). The XCTest target mirrors these checks (617 standalone
+non-blocking release). The XCTest target mirrors these checks (619 standalone
 checks in total), and the standalone harness adds optional `--bench` /
 `--bench-root /` flags for real-world benchmarks. CI runs
 `./scripts/test_kit.sh` followed by `swift test`, then builds and verifies the

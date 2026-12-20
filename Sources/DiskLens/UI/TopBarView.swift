@@ -66,7 +66,7 @@ struct TopBarView: View {
             if let comparison = model.snapshotComparison {
                 return "\(result.displayName) · \(ByteFormat.string(comparison.previous.totalAllocated)) → \(ByteFormat.string(current.totalAllocated)) · 变化 \(SignedByteFormat.string(comparison.totalDelta))"
             }
-            return "\(result.displayName) · 当前占用 \(ByteFormat.string(current.totalAllocated)) · 尚无历史快照可对比"
+            return "\(result.displayName) · 当前占用 \(ByteFormat.string(current.totalAllocated)) · 尚无上次扫描可对比"
         }
         if model.route == .analyze, let result = model.scanResult {
             return "\(result.displayName) · 已分析 \(ByteFormat.string(result.totalAllocated)) · \(DateFormat.relative(result.createdAt))"

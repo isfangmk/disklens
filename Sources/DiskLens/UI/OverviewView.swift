@@ -12,6 +12,9 @@ struct OverviewView: View {
                 if let volume = model.selectedVolume {
                     HeroCard(volume: volume)
                 }
+                if let result = model.scanResult {
+                    CoverageBanner(result: result)
+                }
                 quickSection
                 bottomRow
             }

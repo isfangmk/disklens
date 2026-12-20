@@ -28,7 +28,7 @@ struct SidebarView: View {
 
     private func navigate(_ route: AppRoute) {
         if route == .analyze && model.scanResult == nil && !model.isScanning { return }
-        if (route == .insights || route == .cleanup) && model.scanResult == nil { return }
+        if (route == .insights || route == .changes || route == .cleanup) && model.scanResult == nil { return }
         withAnimation(.easeInOut(duration: 0.2)) {
             model.route = route
         }
@@ -66,6 +66,13 @@ struct SidebarView: View {
                                isBusy: model.isScanning && model.scanResult != nil,
                                badge: insightsBadge,
                                action: { navigate(.insights) })
+                SidebarNavItem(title: "变化对比",
+                               symbol: "arrow.triangle.2.circlepath",
+                               isActive: model.route == .changes,
+                               isDisabled: model.scanResult == nil,
+                               isBusy: model.isScanning && model.scanResult != nil,
+                               badge: changesBadge,
+                               action: { navigate(.changes) })
                 SidebarNavItem(title: "清理建议",
                                symbol: "sparkles",
                                isActive: model.route == .cleanup,
@@ -82,6 +89,17 @@ struct SidebarView: View {
         guard model.scanResult != nil else { return nil }
         let stats = model.fileTypeStatistics()
         return stats.isEmpty ? nil : "\(stats.breakdowns.count) 类"
+    }
+
+    private var changesBadge: String? {
+        guard model.scanResult != nil else { return nil }
+        if let comparison = model.snapshotComparison, comparison.hasChanges {
+            return comparison.totalDelta == 0 ? "有变化" : SignedByteFormat.string(comparison.totalDelta)
+        }
+        if model.isCurrentSnapshotSaved || !model.snapshotHistory.isEmpty {
+            return "\(max(model.snapshotHistory.count, 1)) 个快照"
+        }
+        return nil
     }
 
     private var cleanupBadge: String? {

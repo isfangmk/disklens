@@ -54,6 +54,7 @@ struct LaunchOptions: Equatable {
         case "overview": route = .overview
         case "analyze": route = .analyze
         case "insights": route = .insights
+        case "changes": route = .changes
         case "cleanup": route = .cleanup
         default: route = nil
         }

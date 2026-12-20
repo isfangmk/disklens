@@ -54,9 +54,9 @@ short:
   `scripts/test_kit.sh` and CI.
 - `Tests/DiskLensKitTests/` — the same behaviours expressed for XCTest
   (`DiskLensKitTests.swift`, `CleanupAdvisorTests.swift`,
-  `FileInsightsTests.swift`), run by `swift test` in CI and the release
-  workflow. When you add a check to one suite, mirror it in the other if it
-  applies.
+  `FileInsightsTests.swift`, `ScanSnapshotTests.swift`), run by `swift test`
+  in CI and the release workflow. When you add a check to one suite, mirror
+  it in the other if it applies.
 - `scripts/` — build, test and tooling scripts. Keep them POSIX-friendly bash
   with `set -euo pipefail`.
 - `docs/` — architecture notes and screenshots.
@@ -84,10 +84,12 @@ short:
 
 ## Adding tests
 
-- Pure logic (kit, layouts, formatting, cleanup rules, file insights, engine
-  wrappers) belongs in `Tests/ManualTests/main.swift`; add the same assertions
-  to `Tests/DiskLensKitTests/` (for cleanup rules, `CleanupAdvisorTests.swift`;
-  for file insights, `FileInsightsTests.swift`) when practical.
+- Pure logic (kit, layouts, formatting, cleanup rules, file insights, scan
+  snapshots, scan coverage, engine wrappers) belongs in
+  `Tests/ManualTests/main.swift`; add the same assertions to
+  `Tests/DiskLensKitTests/` (for cleanup rules, `CleanupAdvisorTests.swift`;
+  for file insights and scan snapshots / coverage, `FileInsightsTests.swift`
+  and `ScanSnapshotTests.swift`) when practical.
 - A new standalone test section is just `section("Name")` plus `check` /
   `checkEqual` / `checkClose` calls. Use `makeFixture()` for file-system
   fixtures and `defer { try? FileManager.default.removeItem(at:) }` so temp
@@ -116,8 +118,8 @@ Releases are cut from `main` and published automatically from a tag:
 3. Tag the commit and push the tag:
 
    ```bash
-   git tag -a v1.2.0 -m "DiskLens 1.2.0"
-   git push origin v1.2.0
+   git tag -a v1.3.0 -m "DiskLens 1.3.0"
+   git push origin v1.3.0
    ```
 
 4. `.github/workflows/release.yml` then checks that the tag matches `VERSION`,
@@ -125,10 +127,10 @@ Releases are cut from `main` and published automatically from a tag:
    image, packs the zipped app, writes `SHA256SUMS.txt`, and publishes a
    GitHub Release titled `DiskLens <version>` with `scripts/release_notes.sh`
    output (Chinese changelog section + `docs/release-footer.md`) as release
-   notes. Tags with a hyphen (for example `v1.2.0-beta.1`) are published as
+   notes. Tags with a hyphen (for example `v1.3.0-beta.1`) are published as
    pre-releases.
 
-Preview the release notes locally with `./scripts/release_notes.sh 1.2.0`.
+Preview the release notes locally with `./scripts/release_notes.sh 1.3.0`.
 
 ## Pull requests
 

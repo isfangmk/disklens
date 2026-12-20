@@ -15,6 +15,24 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var route: AppRoute = .overview
+    /// Whether completed scans are saved as metadata snapshots for later
+    /// comparison. Persisted in UserDefaults; toggling on records the current
+    /// scan when it has not been saved yet.
+    @Published var snapshotsEnabled: Bool {
+        didSet {
+            guard oldValue != snapshotsEnabled else { return }
+            UserDefaults.standard.set(snapshotsEnabled, forKey: Self.snapshotsEnabledKey)
+            if snapshotsEnabled, !isCurrentSnapshotSaved, currentSnapshot != nil {
+                saveCurrentSnapshot()
+            }
+        }
+    }
+
+    // Scan history snapshots for the current scan root (newest first)
+    @Published private(set) var snapshotHistory: [ScanSnapshot] = []
+    @Published private(set) var currentSnapshot: ScanSnapshot?
+    @Published private(set) var snapshotComparison: SnapshotComparison?
+    @Published private(set) var isCurrentSnapshotSaved: Bool = false
 
     // Scanning state
     @Published var isScanning: Bool = false
@@ -54,7 +72,9 @@ final class AppModel: ObservableObject {
     private var cachedCleanup: (version: Int, items: [CleanupSuggestion])?
     private var cachedTypeStatistics: (version: Int, stats: FileTypeStatistics)?
     private var cachedTimeFilter: (version: Int, filter: FileTimeFilter, computedAt: Date, result: FileTimeFilterResult)?
+    private var cachedCoverage: (version: Int, coverage: ScanCoverage)?
     private let cleanupAdvisor = CleanupAdvisor()
+    private let snapshotStore: SnapshotStore
     private var activeScanIsVolume: Bool = false
 
     /// Automation options parsed from the environment at launch.
@@ -64,12 +84,18 @@ final class AppModel: ObservableObject {
 
     private static let selectedVolumeKey = "disklens.selectedVolume.v1"
     private static let historyKey = "disklens.scanHistory.v1"
+    private static let snapshotsEnabledKey = "disklens.snapshots.enabled.v1"
+    private static let snapshotDisplayFolderLimit = 5
+    private static let snapshotDisplayFileLimit = 5
 
     init() {
         let options = LaunchOptions.fromEnvironment()
         self.launchOptions = options
         self.launchOverridesPending = options.hasResultOverrides
         self.launchRouteOverridePending = options.initialRoute != nil
+        self.snapshotStore = SnapshotStore(directoryURL: SnapshotStore.defaultDirectoryURL())
+        let storedSnapshotsEnabled = UserDefaults.standard.object(forKey: Self.snapshotsEnabledKey) as? Bool
+        self.snapshotsEnabled = storedSnapshotsEnabled ?? true
 
         volumes = Self.loadVolumes()
         quickLocations = QuickLocation.catalog()
@@ -161,7 +187,7 @@ final class AppModel: ObservableObject {
 
     func selectVolume(_ volume: VolumeInfo) {
         selectedVolumeID = volume.id
-        if route == .analyze || route == .insights || route == .cleanup {
+        if route == .analyze || route == .insights || route == .cleanup || route == .changes {
             // Show the overview for the newly picked volume. The previous scan
             // stays available from the sidebar.
             withAnimation(.easeInOut(duration: 0.22)) {
@@ -296,11 +322,13 @@ final class AppModel: ObservableObject {
             cachedCleanup = nil
             cachedTypeStatistics = nil
             cachedTimeFilter = nil
+            cachedCoverage = nil
             selectedNodeID = nil
             currentFolderID = scan.root.id
             searchText = ""
             viewMode = .treemap
             recordHistory(for: scan)
+            prepareSnapshots(for: scan)
 
             if let volumePath = scan.volumePath, volumes.contains(where: { $0.id == volumePath }) {
                 selectedVolumeID = volumePath
@@ -663,10 +691,129 @@ final class AppModel: ObservableObject {
     }
 
     func copyPath(_ node: FileNode) {
+        copyText(node.fullPath)
+    }
+
+    func copyText(_ text: String, toast message: String = "路径已复制到剪贴板") {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(node.fullPath, forType: .string)
-        showToast("路径已复制到剪贴板", symbol: "doc.on.doc.fill", style: .success)
+        pasteboard.setString(text, forType: .string)
+        if !message.isEmpty {
+            showToast(message, symbol: "doc.on.doc.fill", style: .success)
+        }
+    }
+
+    // MARK: Scan coverage
+
+    /// Coverage summary for the current scan: error-marked nodes plus the
+    /// engine's skipped count. Cached per `dataVersion`.
+    func scanCoverage() -> ScanCoverage {
+        guard let result = scanResult else { return .complete }
+        if let cached = cachedCoverage, cached.version == dataVersion {
+            return cached.coverage
+        }
+        let coverage = ScanCoverage.analyze(result)
+        cachedCoverage = (dataVersion, coverage)
+        return coverage
+    }
+
+    func openFullDiskAccessSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else {
+            return
+        }
+        if !NSWorkspace.shared.open(url) {
+            showToast("无法打开系统设置，请手动前往「隐私与安全性 → 完全磁盘访问权限」",
+                      symbol: "gearshape.fill", style: .info)
+        }
+    }
+
+    // MARK: Scan snapshots
+
+    var canClearSnapshots: Bool {
+        !snapshotHistory.isEmpty || isCurrentSnapshotSaved
+    }
+
+    private func mergeCurrentSnapshotIntoHistory() {
+        guard let current = currentSnapshot else { return }
+        var combined = snapshotHistory.filter { $0.id != current.id }
+        combined.append(current)
+        combined.sort { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+        snapshotHistory = Array(combined.prefix(snapshotStore.retentionLimit))
+    }
+
+    /// Captures the current scan and, when enabled, persists it. A previous
+    /// snapshot for the same root becomes the comparison baseline.
+    private func prepareSnapshots(for scan: ScanResult) {
+        let current = ScanSnapshot.capture(from: scan)
+        currentSnapshot = current
+        let stored = snapshotStore.snapshots(forRootPath: current.rootPath)
+        snapshotHistory = stored
+        if snapshotsEnabled {
+            do {
+                try snapshotStore.save(current)
+                isCurrentSnapshotSaved = true
+                mergeCurrentSnapshotIntoHistory()
+            } catch {
+                isCurrentSnapshotSaved = false
+                showToast("无法保存本次快照：\(error.localizedDescription)",
+                          symbol: "exclamationmark.triangle.fill", style: .error)
+            }
+        } else {
+            isCurrentSnapshotSaved = false
+        }
+        refreshSnapshotComparison()
+    }
+
+    private func refreshSnapshotComparison() {
+        guard let current = currentSnapshot else {
+            snapshotComparison = nil
+            return
+        }
+        let previous: ScanSnapshot?
+        if isCurrentSnapshotSaved {
+            previous = snapshotHistory.first(where: { $0.id != current.id })
+        } else {
+            previous = snapshotHistory.first
+        }
+        snapshotComparison = previous.map {
+            SnapshotComparator.compare(previous: $0, current: current,
+                                       folderLimit: Self.snapshotDisplayFolderLimit,
+                                       fileLimit: Self.snapshotDisplayFileLimit)
+        }
+    }
+
+    /// Saves the scan currently shown, if it is not saved yet.
+    func saveCurrentSnapshot() {
+        guard !isCurrentSnapshotSaved, let current = currentSnapshot else { return }
+        do {
+            try snapshotStore.save(current)
+            isCurrentSnapshotSaved = true
+            mergeCurrentSnapshotIntoHistory()
+            refreshSnapshotComparison()
+            showToast("已保存当前扫描快照", symbol: "camera.fill", style: .success)
+        } catch {
+            showToast("无法保存快照：\(error.localizedDescription)",
+                      symbol: "exclamationmark.triangle.fill", style: .error)
+        }
+    }
+
+    /// Deletes all stored snapshots for the current root. The in-memory scan
+    /// stays available and can be recorded again manually or on the next scan.
+    func clearSnapshots() {
+        guard let current = currentSnapshot else { return }
+        do {
+            try snapshotStore.deleteAll(forRootPath: current.rootPath)
+            snapshotHistory = []
+            isCurrentSnapshotSaved = false
+            snapshotComparison = nil
+            showToast("已清除此位置的快照记录", symbol: "trash.fill", style: .success)
+        } catch {
+            showToast("无法清除快照：\(error.localizedDescription)",
+                      symbol: "exclamationmark.triangle.fill", style: .error)
+        }
     }
 
     func requestDelete(_ node: FileNode) {
@@ -734,6 +881,7 @@ final class AppModel: ObservableObject {
         cachedCleanup = nil
         cachedTypeStatistics = nil
         cachedTimeFilter = nil
+        cachedCoverage = nil
         showToast(toastText, symbol: "trash.fill", style: .success)
     }
 

@@ -33,6 +33,7 @@ struct RootView: View {
         switch model.route {
         case .analyze: return "analyze"
         case .insights: return "insights"
+        case .changes: return "changes"
         case .cleanup: return "cleanup"
         case .overview: return "overview"
         }
@@ -64,6 +65,8 @@ struct RootView: View {
                             AnalyzeView().transition(.opacity)
                         } else if contentKey == "insights" {
                             InsightsView().transition(.opacity)
+                        } else if contentKey == "changes" {
+                            ChangesView().transition(.opacity)
                         } else if contentKey == "cleanup" {
                             CleanupView().transition(.opacity)
                         } else {

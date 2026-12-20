@@ -5,6 +5,23 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。发布说明直接取自本文档对应版本的条目。
 
+## [1.3.0] - 2026-12-20
+
+### 新增
+
+- **变化对比**：侧栏工作台在「文件洞察」与「清理建议」之间新增「变化对比」入口（`AppRoute.changes`），完成扫描后启用；总占用有变化时显示带符号差值徽标（无净变化但存在其他变化时显示「有变化」），否则显示已保存快照数。顶栏提供标题「变化对比」、副标题（`基准 → 当前 · 变化 ±X`）与「重新扫描」主按钮；切换宗卷时与其他分析页一致返回概览。`DiskLensKit` 新增 `ScanSnapshot.swift`（`ScanSnapshot`、`SnapshotCategory` / `SnapshotDirectory` / `SnapshotFile`、`SnapshotCategoryDelta` / `SnapshotFolderDelta` / `SnapshotFileDelta`、`SnapshotComparator`、`SnapshotStore`），只采集扫描结果中已有的元数据：总占用 / 逻辑大小、文件与目录计数、跳过计数、9 类文件类型占用与项目数、目录列表与最大文件列表。目录列表始终包含全部一级目录（上限不足时按占用取最大的一级目录），再用占用 ≥ 100 KB 的嵌套目录按占用从大到小填满，最多记录 5,000 个；最大文件列表最多记录 200 项；两个截断标记随快照保存。
+- **变化对比页**：`ChangesView` 展示总占用变化、文件 / 目录数量变化、与基准快照的时间对照、按变化幅度排序的分类变化卡片、文件夹与最大文件的增长 / 减少卡片（各方向最多 5 项；仅单侧出现的条目标注为近似，悬停提示说明可能是新增、删除或跨过阈值）。页面顶部提供「自动保存快照」开关（默认开启，保存在 `UserDefaults` 的 `disklens.snapshots.enabled.v1`）、「保存当前快照」按钮、「本次已记录 / 本次未保存」状态与带确认弹窗的「清除快照」；关闭自动保存后仍可手动记录，重新开启时会立即补记当前未保存的扫描。无历史快照时显示首次记录引导（文案随开关状态变化）与本次扫描预览；两份快照来自不同根路径时给出不可比较提示。
+- **快照存储**：快照以可读的 JSON（键排序、斜杠不转义、毫秒级 ISO-8601 时间戳，解码兼容无小数秒格式）保存在 `~/Library/Application Support/DiskLens/Snapshots`（由 `NSHomeDirectory()` 解析），每个标准化根路径最多保留最近 3 个；文件名携带根路径哈希与毫秒时间戳，裁剪旧快照时只按文件名排序、不重复解码正文，加载时只读取该根路径前缀的文件。损坏、不兼容或格式版本不符的文件会被忽略。保存与清除都不修改扫描结果或磁盘上的其他文件；清除只删除该根路径的快照文件，当前扫描保留在内存中。
+- **扫描覆盖透明度**：`DiskLensKit` 新增 `ScanCoverage.swift`（`ScanCoverage`、`ScanCoverageReason`、`ScanCoverageSample`），只根据现有 `ScanResult.skippedCount` 与带读取错误标记的节点统计：`locatedCount` 为可定位的错误位置数，`unlocatedCount = max(0, skippedCount - locatedCount)`，`issueCount = max(skippedCount, locatedCount)`（两者合并去重估算）；按 `EACCES` / `EPERM`（没有访问权限）、`ENOENT`（项目已不存在）、`EIO`（读取失败）、`ENOMEM`（内存不足）与其他错误分类，示例路径按层级、路径排序（默认最多 20 条）。
+- **覆盖横幅与详情**：概览页在存在当前扫描结果时显示覆盖横幅——没有跳过或错误时显示「覆盖完整」，否则显示「部分项目未能读取」、问题数量与原因摘要；「查看详情」弹出 `CoverageDetailView`，展示问题总数、可定位位置、引擎跳过计数、未保留具体位置数、原因分布与示例路径（可复制完整路径），并在存在问题时提供「打开系统设置」按钮跳转到「隐私与安全性 → 完全磁盘访问权限」。横幅与详情只读按 `dataVersion` 缓存的统计，随重新扫描或删除文件更新。
+- **格式化与测试**：新增 `SignedByteFormat`（带符号字节差）、`SignedCountFormat`（带符号整数差）与 `DateFormat.timestamp`（今天 / 昨天 / 本年内日期 / 跨年日期）；新增 `Tests/DiskLensKitTests/ScanSnapshotTests.swift` 与独立测试「Scan snapshots」「Snapshot comparison」「Snapshot store」「Scan coverage」小节，覆盖快照采集范围与截断、一级目录优先、分类与排序、增删改与近似条目、根路径标记与极值钳制、JSON 往返 / 毫秒排序 / 保留策略 / 损坏与未来版本文件 / 单条与整根删除、覆盖分类 / 示例限制 / 去重公式，独立测试检查项增至 617 项。
+
+### 变更
+
+- `FileCategory` 支持 `Codable`，用于快照 JSON 持久化；`Formatting.swift` 新增带符号格式化，`DateFormat` 新增 `timestamp`。
+- `LaunchOptions` 的 `DISKLENS_ROUTE` 新增 `changes`，`AppModel` 新增快照与覆盖状态（`snapshotsEnabled`、`snapshotHistory`、`currentSnapshot`、`snapshotComparison`、`isCurrentSnapshotSaved` 与按 `dataVersion` 缓存的 `scanCoverage()`），`SidebarView` / `TopBarView` / `RootView` 接入新路由；「清理建议」入口顺延为侧栏工作台第五项。
+- 快照目录上限取 5,000，旧快照裁剪只依赖文件名、`AppModel` 合并当前快照时不重复读取磁盘：5,000 个目录的快照约 0.8 MB，Apple M2 实测保存约 56 ms、加载 3 份约 134 ms，避免全盘扫描完成后在主线程出现明显停顿。
+
 ## [1.2.0] - 2026-12-20
 
 ### 新增
@@ -64,6 +81,7 @@
 - 左上角恢复显示标准的关闭 / 最小化 / 缩放三个窗口按钮。此前窗口被设为非不透明并使用透明背景，导致 AppKit 在渲染时丢弃了标题栏按钮。
 - 移除检视器中「在访达中显示」旁重复的「复制路径」图标按钮；路径框内的复制按钮保留。
 
+[1.3.0]: https://github.com/isfangmk/disklens/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/isfangmk/disklens/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/isfangmk/disklens/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/isfangmk/disklens/releases/tag/v1.0.0

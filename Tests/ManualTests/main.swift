@@ -42,10 +42,13 @@ final class SyntheticTreeBuilder {
         parent.children.first { $0.name == name }
     }
 
-    private func addNode(name: String, to parent: FileNode, isDirectory: Bool, size: UInt64, modifiedAt: Date?) -> FileNode {
+    private func addNode(name: String, to parent: FileNode, isDirectory: Bool,
+                         size: UInt64, modifiedAt: Date?, errorCode: UInt32 = 0) -> FileNode {
+        var flags = isDirectory ? FileNodeFlags.directory : 0
+        if errorCode != 0 { flags |= FileNodeFlags.error }
         let node = FileNode(id: nextID, name: name,
-                            flags: isDirectory ? FileNodeFlags.directory : 0,
-                            errorCode: 0, depth: parent.depth + 1,
+                            flags: flags,
+                            errorCode: errorCode, depth: parent.depth + 1,
                             logicalSize: isDirectory ? 0 : size,
                             allocatedSize: isDirectory ? 0 : size,
                             fileCount: isDirectory ? 0 : 1,
@@ -68,7 +71,7 @@ final class SyntheticTreeBuilder {
     }
 
     @discardableResult
-    func addDirectory(_ path: String, modifiedAt: Date? = nil) -> FileNode {
+    func addDirectory(_ path: String, modifiedAt: Date? = nil, errorCode: UInt32 = 0) -> FileNode {
         let parts = path.split(separator: "/").map(String.init)
         var parent = root
         for (index, part) in parts.enumerated() {
@@ -76,7 +79,9 @@ final class SyntheticTreeBuilder {
                 parent = existing
             } else {
                 let date = index == parts.count - 1 ? modifiedAt : nil
-                parent = addNode(name: part, to: parent, isDirectory: true, size: 0, modifiedAt: date)
+                let code = index == parts.count - 1 ? errorCode : 0
+                parent = addNode(name: part, to: parent, isDirectory: true, size: 0,
+                                 modifiedAt: date, errorCode: code)
             }
         }
         return parent
@@ -112,7 +117,8 @@ final class SyntheticTreeBuilder {
     }
 
     @discardableResult
-    func addFile(_ path: String, size: UInt64, modifiedAt: Date? = nil) -> FileNode {
+    func addFile(_ path: String, size: UInt64, modifiedAt: Date? = nil,
+                 errorCode: UInt32 = 0) -> FileNode {
         let parts = path.split(separator: "/").map(String.init)
         precondition(!parts.isEmpty, "file path required")
         var parent = root
@@ -123,12 +129,14 @@ final class SyntheticTreeBuilder {
                 parent = addNode(name: dir, to: parent, isDirectory: true, size: 0, modifiedAt: nil)
             }
         }
-        return addNode(name: parts.last!, to: parent, isDirectory: false, size: size, modifiedAt: modifiedAt)
+        return addNode(name: parts.last!, to: parent, isDirectory: false, size: size,
+                       modifiedAt: modifiedAt, errorCode: errorCode)
     }
 
-    func result(displayName: String = "home") -> ScanResult {
+    func result(displayName: String = "home", createdAt: Date = Date(),
+                skippedCount: Int = 0) -> ScanResult {
         ScanResult(root: root, rootURL: rootURL, displayName: displayName, nodes: nodes,
-                   createdAt: Date(), scanDuration: 0, skippedCount: 0,
+                   createdAt: createdAt, scanDuration: 0, skippedCount: skippedCount,
                    scannedEntries: nodes.count, directoryCount: 1, volumePath: nil)
     }
 }
@@ -295,6 +303,15 @@ checkEqual(ByteFormat.parts(21_300_000_000).unit, "GB")
 checkEqual(CountFormat.string(233639), "233,639")
 checkEqual(CountFormat.string(1_234_567), "1,234,567")
 checkEqual(CountFormat.string(0), "0")
+checkEqual(CountFormat.string(-1_234), "-1,234")
+checkEqual(SignedByteFormat.string(0), "0 B")
+checkEqual(SignedByteFormat.string(1_500), "+1.5 KB")
+checkEqual(SignedByteFormat.string(-1_500), "-1.5 KB")
+check(SignedByteFormat.string(Int64.min).hasPrefix("-"), "signed byte formatting handles Int64.min")
+checkEqual(SignedCountFormat.string(0), "0")
+checkEqual(SignedCountFormat.string(1_234), "+1,234")
+checkEqual(SignedCountFormat.string(-1_234), "-1,234")
+check(SignedCountFormat.string(Int.min).hasPrefix("-"), "signed count formatting handles Int.min")
 checkEqual(PercentageFormat.string(0.126), "13%")
 checkEqual(PercentageFormat.string(0.004), "0.40%")
 checkEqual(DurationFormat.string(0.42), "0.42 秒")
@@ -304,6 +321,15 @@ let formatNow = calendarDate(2026, 12, 19)
 checkEqual(DateFormat.shortDate(calendarDate(2026, 3, 5), now: formatNow), "3月5日", "same year date")
 checkEqual(DateFormat.shortDate(calendarDate(2025, 12, 31), now: formatNow), "2025-12-31", "other year date")
 checkEqual(DateFormat.shortDate(calendarDate(2026, 12, 19), now: formatNow), "12月19日", "same day date")
+checkEqual(DateFormat.timestamp(formatNow, now: formatNow), "今天 12:00", "timestamp same day")
+let formatEarlierSameDay = formatNow.addingTimeInterval(-3_600)
+checkEqual(DateFormat.timestamp(formatEarlierSameDay, now: formatNow), "今天 11:00", "timestamp earlier same day")
+var formatCalendar = Calendar(identifier: .gregorian)
+formatCalendar.timeZone = .current
+let formatYesterday = formatCalendar.date(byAdding: .day, value: -1, to: formatNow)!
+checkEqual(DateFormat.timestamp(formatYesterday, now: formatNow), "昨天 12:00", "timestamp yesterday")
+checkEqual(DateFormat.timestamp(calendarDate(2026, 3, 5), now: formatNow), "3月5日 12:00", "timestamp same year date")
+checkEqual(DateFormat.timestamp(calendarDate(2025, 12, 31), now: formatNow), "2025年12月31日 12:00", "timestamp other year date")
 
 // MARK: - Squarify
 
@@ -1058,6 +1084,407 @@ do {
     checkEqual(oldAfterRemoval.files.map { $0.id }, [oldMovieNode.id],
                "fixture removing a package removes its contents from time queries")
     checkEqual(oldAfterRemoval.totalCount, 1, "fixture time count after package removal")
+}
+
+// MARK: - Scan snapshots
+
+section("Scan snapshots")
+do {
+    let builder = SyntheticTreeBuilder(path: "/tmp/disklens-snapshot-root")
+    let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+    let t2 = Date(timeIntervalSince1970: 1_700_000_100)
+    let t3 = Date(timeIntervalSince1970: 1_700_000_200)
+    let created = Date(timeIntervalSince1970: 1_700_000_300)
+    builder.addFile("Docs/report.pdf", size: 300, modifiedAt: t1)
+    builder.addFile("Media/photo.jpg", size: 500, modifiedAt: t2)
+    builder.addFile("Media/raw.bin", size: 200)
+    builder.addFile("Media/Sub/tiny.txt", size: 40, modifiedAt: t3)
+    builder.addFile("Nested/Deep/large/data.iso", size: 4_000, modifiedAt: t3)
+    builder.addDirectory("Empty")
+    let result = builder.result(displayName: "Snapshot Home", createdAt: created, skippedCount: 7)
+
+    let snapshotID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+    let snapshot = ScanSnapshot.capture(from: result,
+                                        createdAt: created,
+                                        id: snapshotID,
+                                        directoryMinimumSize: 1_000,
+                                        directoryLimit: 30,
+                                        largestFileLimit: 200)
+    checkEqual(snapshot.id, snapshotID, "snapshot keeps explicit id")
+    checkEqual(snapshot.formatVersion, ScanSnapshot.currentFormatVersion, "snapshot format version")
+    checkEqual(snapshot.createdAt, created, "snapshot uses explicit createdAt")
+    checkEqual(snapshot.rootPath, builder.rootURL.path, "snapshot stores standardized root path")
+    checkEqual(snapshot.displayName, "Snapshot Home", "snapshot display name")
+    checkEqual(snapshot.totalAllocated, result.totalAllocated, "snapshot allocated total")
+    checkEqual(snapshot.totalLogical, result.totalLogical, "snapshot logical total")
+    checkEqual(snapshot.totalAllocated, 5_040, "snapshot fixture total")
+    checkEqual(snapshot.fileCount, result.fileCount, "snapshot file count")
+    checkEqual(snapshot.directoryCount, result.directoryCount, "snapshot directory count")
+    checkEqual(snapshot.skippedCount, 7, "snapshot carries skipped count")
+
+    checkEqual(snapshot.categories.map { $0.category },
+               [.images, .documents, .diskImages, .other], "snapshot category order is fixed")
+    checkEqual(snapshot.categories.map { $0.bytes }, [500, 340, 4_000, 200], "snapshot category bytes")
+    checkEqual(snapshot.categories.map { $0.itemCount }, [1, 2, 1, 1], "snapshot category item counts")
+
+    checkEqual(snapshot.directories.map { $0.path },
+               ["Docs", "Empty", "Media", "Nested", "Nested/Deep", "Nested/Deep/large"],
+               "snapshot directories include depth-1 and above-threshold folders only")
+    checkEqual(snapshot.directories.first(where: { $0.path == "Media" })?.allocatedSize, 740,
+               "snapshot directory rolls up nested files")
+    checkEqual(snapshot.directories.first(where: { $0.path == "Media" })?.fileCount, 3,
+               "snapshot directory file count")
+    check(!snapshot.directories.contains(where: { $0.path == "Media/Sub" }),
+          "below-threshold nested directory is omitted")
+    checkEqual(snapshot.directoriesTruncated, false, "full directory list is not truncated")
+
+    checkEqual(snapshot.largestFiles.map { $0.path },
+               ["Nested/Deep/large/data.iso", "Media/photo.jpg", "Docs/report.pdf",
+                "Media/raw.bin", "Media/Sub/tiny.txt"],
+               "snapshot largest files are ordered by size")
+    checkEqual(snapshot.largestFiles.first?.allocatedSize, 4_000, "largest file size")
+    checkEqual(snapshot.largestFiles.first?.modifiedAt, t3, "largest file modification time")
+    checkEqual(snapshot.filesTruncated, false, "full file list is not truncated")
+
+    let limited = ScanSnapshot.capture(from: result, 
+                                       directoryMinimumSize: 1_000,
+                                       directoryLimit: 3,
+                                       largestFileLimit: 2)
+    checkEqual(limited.directories.map { $0.path },
+               ["Docs", "Media", "Nested"],
+               "directory limit keeps the largest depth-1 directories first")
+    checkEqual(limited.directoriesTruncated, true, "truncated directory list is flagged")
+    checkEqual(limited.largestFiles.map { $0.path },
+               ["Nested/Deep/large/data.iso", "Media/photo.jpg"],
+               "file limit keeps the largest files")
+    checkEqual(limited.filesTruncated, true, "truncated file list is flagged")
+
+    let prioritized = ScanSnapshot.capture(from: result,
+                                           directoryMinimumSize: 1_000,
+                                           directoryLimit: 5,
+                                           largestFileLimit: 2)
+    checkEqual(prioritized.directories.map { $0.path },
+               ["Docs", "Empty", "Media", "Nested", "Nested/Deep"],
+               "remaining directory slots go to the largest nested directories")
+    checkEqual(prioritized.directoriesTruncated, true, "nested candidates beyond the cap are flagged")
+
+    let depthOneFit = ScanSnapshot.capture(from: result,
+                                           directoryMinimumSize: 1_000,
+                                           directoryLimit: 4,
+                                           largestFileLimit: 2)
+    checkEqual(depthOneFit.directories.map { $0.path },
+               ["Docs", "Empty", "Media", "Nested"],
+               "all depth-1 directories fit before nested candidates")
+    checkEqual(depthOneFit.directoriesTruncated, true, "nested candidates are truncated when no slot remains")
+
+    let emptyLists = ScanSnapshot.capture(from: result,
+                                          directoryMinimumSize: 1_000,
+                                          directoryLimit: 0,
+                                          largestFileLimit: 0)
+    check(emptyLists.directories.isEmpty, "zero directory limit keeps none")
+    check(emptyLists.largestFiles.isEmpty, "zero file limit keeps none")
+    checkEqual(emptyLists.directoriesTruncated, true, "zero directory limit is flagged truncated")
+    checkEqual(emptyLists.filesTruncated, true, "zero file limit is flagged truncated")
+
+    let emptyBuilder = SyntheticTreeBuilder(path: "/tmp/disklens-snapshot-empty")
+    let emptySnapshot = ScanSnapshot.capture(from: emptyBuilder.result(createdAt: created),
+                                             directoryMinimumSize: 1_000)
+    check(emptySnapshot.categories.isEmpty, "empty tree has no categories")
+    check(emptySnapshot.directories.isEmpty, "empty tree has no directories")
+    check(emptySnapshot.largestFiles.isEmpty, "empty tree has no largest files")
+    checkEqual(emptySnapshot.directoriesTruncated, false, "empty tree directories not truncated")
+    checkEqual(emptySnapshot.filesTruncated, false, "empty tree files not truncated")
+    checkEqual(emptySnapshot.createdAt, created, "capture defaults to scan createdAt")
+}
+
+section("Snapshot comparison")
+do {
+    let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+    let t2 = Date(timeIntervalSince1970: 1_700_000_100)
+
+    func makeSnapshot(root: String, total: UInt64, files: Int, dirs: Int,
+                      categories: [SnapshotCategory],
+                      directories: [SnapshotDirectory],
+                      largestFiles: [SnapshotFile],
+                      at date: Date) -> ScanSnapshot {
+        ScanSnapshot(createdAt: date, rootPath: root, displayName: "home",
+                     totalAllocated: total, totalLogical: total, fileCount: files,
+                     directoryCount: dirs, skippedCount: 0, categories: categories,
+                     directories: directories, largestFiles: largestFiles,
+                     directoriesTruncated: false, filesTruncated: false)
+    }
+
+    let previous = makeSnapshot(
+        root: "/data", total: 1_000, files: 10, dirs: 3,
+        categories: [SnapshotCategory(category: .images, bytes: 300, itemCount: 1),
+                     SnapshotCategory(category: .documents, bytes: 700, itemCount: 2)],
+        directories: [SnapshotDirectory(path: "Docs", allocatedSize: 400, fileCount: 2),
+                      SnapshotDirectory(path: "Media", allocatedSize: 500, fileCount: 3),
+                      SnapshotDirectory(path: "Old", allocatedSize: 100, fileCount: 1),
+                      SnapshotDirectory(path: "Stable", allocatedSize: 50, fileCount: 1)],
+        largestFiles: [SnapshotFile(path: "a.bin", allocatedSize: 600, modifiedAt: t1),
+                       SnapshotFile(path: "b.bin", allocatedSize: 400, modifiedAt: t1),
+                       SnapshotFile(path: "d.bin", allocatedSize: 50, modifiedAt: t1),
+                       SnapshotFile(path: "same.bin", allocatedSize: 80, modifiedAt: t1)],
+        at: t1)
+
+    let current = makeSnapshot(
+        root: "/data", total: 1_600, files: 13, dirs: 4,
+        categories: [SnapshotCategory(category: .images, bytes: 500, itemCount: 2),
+                     SnapshotCategory(category: .documents, bytes: 600, itemCount: 2),
+                     SnapshotCategory(category: .code, bytes: 500, itemCount: 1)],
+        directories: [SnapshotDirectory(path: "Docs", allocatedSize: 650, fileCount: 2),
+                      SnapshotDirectory(path: "Media", allocatedSize: 300, fileCount: 2),
+                      SnapshotDirectory(path: "New", allocatedSize: 350, fileCount: 1),
+                      SnapshotDirectory(path: "Stable", allocatedSize: 50, fileCount: 1)],
+        largestFiles: [SnapshotFile(path: "a.bin", allocatedSize: 900, modifiedAt: t2),
+                       SnapshotFile(path: "b.bin", allocatedSize: 100, modifiedAt: t2),
+                       SnapshotFile(path: "c.bin", allocatedSize: 200, modifiedAt: t2),
+                       SnapshotFile(path: "same.bin", allocatedSize: 80, modifiedAt: t2)],
+        at: t2)
+
+    let comparison = SnapshotComparator.compare(previous: previous, current: current,
+                                                folderLimit: 2, fileLimit: 2)
+    checkEqual(comparison.totalDelta, 600, "comparison total delta")
+    checkEqual(comparison.fileCountDelta, 3, "comparison file count delta")
+    checkEqual(comparison.directoryCountDelta, 1, "comparison directory count delta")
+    checkEqual(comparison.isSameRoot, true, "same root comparison")
+    checkEqual(comparison.hasChanges, true, "comparison reports changes")
+
+    checkEqual(comparison.categoryDeltas.map { $0.category }, [.code, .images, .documents],
+               "category deltas ordered by absolute change")
+    checkEqual(comparison.categoryDeltas.map { $0.delta }, [500, 200, -100],
+               "category delta values")
+    checkEqual(comparison.categoryDeltas.first?.previousBytes, 0, "new category baseline")
+
+    checkEqual(comparison.folderIncreases.map { $0.path }, ["New", "Docs"],
+               "folder increases ordered by delta and limited")
+    checkEqual(comparison.folderIncreases.map { $0.delta }, [350, 250],
+               "folder increase deltas")
+    checkEqual(comparison.folderIncreases.first?.isAdded, true, "new folder marked added")
+    checkEqual(comparison.folderIncreases.first?.isApproximate, true, "added folder is approximate")
+    checkEqual(comparison.folderIncreases.last?.isApproximate, false, "present folder is exact")
+    checkEqual(comparison.folderDecreases.map { $0.path }, ["Media", "Old"],
+               "folder decreases ordered by delta and limited")
+    checkEqual(comparison.folderDecreases.map { $0.delta }, [-200, -100],
+               "folder decrease deltas")
+    checkEqual(comparison.folderDecreases.last?.isRemoved, true, "missing folder marked removed")
+
+    checkEqual(comparison.fileIncreases.map { $0.path }, ["a.bin", "c.bin"],
+               "file increases ordered by delta and limited")
+    checkEqual(comparison.fileIncreases.map { $0.delta }, [300, 200], "file increase deltas")
+    checkEqual(comparison.fileIncreases.last?.isAdded, true, "new top file marked added")
+    checkEqual(comparison.fileDecreases.map { $0.path }, ["b.bin", "d.bin"],
+               "file decreases ordered by delta and limited")
+    checkEqual(comparison.fileDecreases.map { $0.delta }, [-300, -50], "file decrease deltas")
+    checkEqual(comparison.fileDecreases.first?.modifiedAt, t2, "file delta prefers current modified time")
+    checkEqual(comparison.fileDecreases.last?.modifiedAt, t1, "removed file keeps previous modified time")
+    checkEqual(comparison.fileDecreases.last?.isRemoved, true, "missing top file marked removed")
+
+    let identical = SnapshotComparator.compare(previous: previous, current: previous)
+    checkEqual(identical.hasChanges, false, "identical snapshots report no changes")
+    checkEqual(identical.totalDelta, 0, "identical total delta")
+    check(identical.folderIncreases.isEmpty && identical.folderDecreases.isEmpty,
+          "identical snapshots have no folder changes")
+    check(identical.fileIncreases.isEmpty && identical.fileDecreases.isEmpty,
+          "identical snapshots have no file changes")
+    check(identical.categoryDeltas.allSatisfy { $0.delta == 0 }, "identical category deltas are zero")
+
+    let otherRoot = makeSnapshot(root: "/other", total: 1_600, files: 13, dirs: 4,
+                                 categories: current.categories,
+                                 directories: current.directories,
+                                 largestFiles: current.largestFiles, at: t2)
+    let crossRoot = SnapshotComparator.compare(previous: previous, current: otherRoot)
+    checkEqual(crossRoot.isSameRoot, false, "different root is flagged")
+    checkEqual(crossRoot.totalDelta, 600, "different root still computes raw delta")
+
+    let huge = makeSnapshot(root: "/data", total: UInt64.max, files: 0, dirs: 0,
+                            categories: [], directories: [], largestFiles: [], at: t1)
+    let zero = makeSnapshot(root: "/data", total: 0, files: 0, dirs: 0,
+                            categories: [], directories: [], largestFiles: [], at: t2)
+    checkEqual(SnapshotComparator.compare(previous: huge, current: zero).totalDelta, Int64.min,
+               "extreme negative delta clamps without trapping")
+    checkEqual(SnapshotComparator.compare(previous: zero, current: huge).totalDelta, Int64.max,
+               "extreme positive delta clamps without trapping")
+}
+
+section("Snapshot store")
+do {
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("disklens-snapshot-store-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    check(SnapshotStore.defaultDirectoryURL().path.hasSuffix("Library/Application Support/DiskLens/Snapshots"),
+          "default snapshot directory lives under Application Support")
+
+    let store = SnapshotStore(directoryURL: directory, retentionLimit: 2)
+    let rootA = "/tmp/disklens-root-a"
+    let rootB = "/tmp/disklens-root-b"
+    let base = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func makeSnapshot(root: String, total: UInt64, at date: Date,
+                      tagged: Bool = false) -> ScanSnapshot {
+        ScanSnapshot(createdAt: date, rootPath: root, displayName: "home",
+                     totalAllocated: total, totalLogical: total, fileCount: 2,
+                     directoryCount: 1, skippedCount: 1,
+                     categories: [SnapshotCategory(category: .documents, bytes: total, itemCount: 2)],
+                     directories: tagged ? [SnapshotDirectory(path: "Docs", allocatedSize: total, fileCount: 2)] : [],
+                     largestFiles: tagged ? [SnapshotFile(path: "Docs/report.pdf", allocatedSize: total, modifiedAt: date)] : [],
+                     directoriesTruncated: false, filesTruncated: false)
+    }
+
+    let first = makeSnapshot(root: rootA, total: 100, at: base)
+    let second = makeSnapshot(root: rootA, total: 200, at: base.addingTimeInterval(1))
+    let third = makeSnapshot(root: rootA, total: 300, at: base.addingTimeInterval(2), tagged: true)
+    try store.save(first)
+    try store.save(second)
+    try store.save(third)
+
+    let listA = store.snapshots(forRootPath: rootA)
+    checkEqual(listA.count, 2, "retention keeps only newest snapshots for a root")
+    checkEqual(listA.map { $0.totalAllocated }, [300, 200], "snapshots newest first")
+    check(listA.first == third, "snapshot JSON round trip preserves every field")
+    checkEqual(listA.last, second, "retention keeps second snapshot")
+    checkEqual(store.snapshots(forRootPath: rootA + "/").count, 2,
+               "root lookup standardizes trailing slash")
+    let storedFiles = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        .filter { $0.pathExtension.lowercased() == "json" }
+    checkEqual(storedFiles.count, 2, "pruned snapshot files are deleted")
+
+    let other = makeSnapshot(root: rootB, total: 400, at: base.addingTimeInterval(3))
+    try store.save(other)
+    checkEqual(store.snapshots(forRootPath: rootA).count, 2, "other root does not prune this root")
+    checkEqual(store.snapshots(forRootPath: rootB).map { $0.totalAllocated }, [400],
+               "other root snapshot loads independently")
+
+    do {
+        let bad = ScanSnapshot(formatVersion: 2, createdAt: base, rootPath: rootA,
+                               displayName: "future", totalAllocated: 0, totalLogical: 0,
+                               fileCount: 0, directoryCount: 0, skippedCount: 0,
+                               categories: [], directories: [], largestFiles: [],
+                               directoriesTruncated: false, filesTruncated: false)
+        try store.save(bad)
+        check(false, "unsupported snapshot format should throw")
+    } catch SnapshotStoreError.unsupportedFormat(let version) {
+        checkEqual(version, 2, "unsupported snapshot format error carries version")
+    } catch {
+        check(false, "unexpected snapshot store error: \(error)")
+    }
+
+    try Data("not json".utf8).write(to: directory.appendingPathComponent("corrupt.json"))
+    let futureJSON: [String: Any] = [
+        "id": UUID().uuidString, "formatVersion": 99,
+        "createdAt": "2026-12-20T00:00:00.000Z", "rootPath": rootA,
+        "displayName": "future", "totalAllocated": 999, "totalLogical": 999,
+        "fileCount": 0, "directoryCount": 0, "skippedCount": 0,
+        "categories": [Any](), "directories": [Any](), "largestFiles": [Any](),
+        "directoriesTruncated": false, "filesTruncated": false
+    ]
+    let futureData = try JSONSerialization.data(withJSONObject: futureJSON)
+    try futureData.write(to: directory.appendingPathComponent("future.json"))
+    checkEqual(store.snapshots(forRootPath: rootA).map { $0.totalAllocated }, [300, 200],
+               "corrupt and incompatible snapshot files are ignored")
+
+    let storedPrefix = storedFiles[0].lastPathComponent.split(separator: "-").prefix(2).joined(separator: "-") + "-"
+    let prefixedCorrupt = directory.appendingPathComponent("\(storedPrefix)9999999999999-deadbeef.json")
+    try Data("{broken".utf8).write(to: prefixedCorrupt)
+    let prefixedFuture = directory.appendingPathComponent("\(storedPrefix)9999999999998-badf00d0.json")
+    try futureData.write(to: prefixedFuture)
+    checkEqual(store.snapshots(forRootPath: rootA).map { $0.totalAllocated }, [300, 200],
+               "prefixed corrupt and future snapshots are ignored")
+    try FileManager.default.removeItem(at: prefixedCorrupt)
+    try FileManager.default.removeItem(at: prefixedFuture)
+
+    try store.delete(second)
+    checkEqual(store.snapshots(forRootPath: rootA).map { $0.totalAllocated }, [300],
+               "single snapshot delete")
+    try store.deleteAll(forRootPath: rootB)
+    check(store.snapshots(forRootPath: rootB).isEmpty, "deleteAll clears target root")
+    checkEqual(store.snapshots(forRootPath: rootA).count, 1, "deleteAll leaves other roots intact")
+
+    let subSecondDirectory = directory.appendingPathComponent("subsecond", isDirectory: true)
+    let subSecondStore = SnapshotStore(directoryURL: subSecondDirectory, retentionLimit: 5)
+    let early = makeSnapshot(root: rootA, total: 2, at: base.addingTimeInterval(0.100))
+    let late = makeSnapshot(root: rootA, total: 1, at: base.addingTimeInterval(0.900))
+    try subSecondStore.save(late)
+    try subSecondStore.save(early)
+    try subSecondStore.save(makeSnapshot(root: rootA, total: 3, at: base.addingTimeInterval(0.500)))
+    checkEqual(subSecondStore.snapshots(forRootPath: rootA).map { $0.totalAllocated }, [1, 3, 2],
+               "millisecond timestamps preserve ordering within one second")
+}
+
+// MARK: - Scan coverage
+
+section("Scan coverage")
+do {
+    let builder = SyntheticTreeBuilder(path: "/tmp/disklens-coverage")
+    builder.addFile("Docs/ok.txt", size: 10)
+    builder.addDirectory("Private", errorCode: UInt32(EACCES))
+    builder.addDirectory("Group", errorCode: UInt32(EPERM))
+    builder.addDirectory("Docs/Gone", errorCode: UInt32(ENOENT))
+    builder.addDirectory("IO", errorCode: UInt32(EIO))
+    builder.addDirectory("Mem", errorCode: UInt32(ENOMEM))
+    builder.addDirectory("Deprecated/Legacy", errorCode: 999)
+    let result = builder.result(skippedCount: 9)
+    let coverage = ScanCoverage.analyze(result, sampleLimit: 3)
+
+    checkEqual(coverage.skippedCount, 9, "coverage keeps engine skipped count")
+    checkEqual(coverage.locatedCount, 6, "coverage counts error-marked locations")
+    checkEqual(coverage.permissionDeniedCount, 2, "coverage classifies permission errors")
+    checkEqual(coverage.notFoundCount, 1, "coverage classifies missing items")
+    checkEqual(coverage.inputOutputCount, 1, "coverage classifies I/O errors")
+    checkEqual(coverage.outOfMemoryCount, 1, "coverage classifies memory errors")
+    checkEqual(coverage.otherCount, 1, "coverage classifies other errors")
+    checkEqual(coverage.unlocatedCount, 3, "coverage computes engine-only skips")
+    checkEqual(coverage.issueCount, 9, "coverage issue count is not double counted")
+    checkEqual(coverage.isComplete, false, "coverage with issues is not complete")
+    checkEqual(coverage.hasLocatedIssues, true, "coverage reports located issues")
+
+    checkEqual(coverage.sampleLimit, 3, "coverage clamps sample limit")
+    checkEqual(coverage.samples.map { $0.relativePath }, ["Group", "IO", "Mem"],
+               "coverage samples sorted by depth then path and limited")
+    checkEqual(coverage.samples.map { $0.reason }, [.permissionDenied, .inputOutput, .outOfMemory],
+               "coverage sample reasons")
+    checkEqual(coverage.samples.first?.errorCode, UInt32(EPERM), "coverage sample keeps error code")
+    checkEqual(coverage.samples.first?.path, builder.rootURL.appendingPathComponent("Group").path,
+               "coverage sample full path")
+    checkEqual(coverage.samples.first?.isDirectory, true, "coverage sample item kind")
+
+    let allSamples = ScanCoverage.analyze(result, sampleLimit: 20)
+    checkEqual(allSamples.samples.count, 6, "coverage includes all located samples")
+    checkEqual(allSamples.samples.last?.relativePath, "Docs/Gone", "coverage orders deeper items last")
+    checkEqual(ScanCoverage.analyze(result, sampleLimit: 0).samples.count, 0,
+               "zero sample limit keeps no samples")
+
+    let complete = ScanCoverage.analyze(SyntheticTreeBuilder(path: "/tmp/disklens-coverage-ok")
+        .result(displayName: "ok"))
+    checkEqual(complete.isComplete, true, "clean scan is complete")
+    checkEqual(complete.issueCount, 0, "clean scan has no issues")
+    checkEqual(complete.locatedCount, 0, "clean scan has no located issues")
+    checkEqual(complete.unlocatedCount, 0, "clean scan has no unlocated issues")
+    check(complete.samples.isEmpty, "clean scan has no samples")
+
+    let unlocatedOnly = ScanCoverage.analyze(
+        SyntheticTreeBuilder(path: "/tmp/disklens-coverage-unlocated").result(skippedCount: 4))
+    checkEqual(unlocatedOnly.locatedCount, 0, "unlocated-only coverage has no nodes")
+    checkEqual(unlocatedOnly.unlocatedCount, 4, "unlocated-only coverage reports engine skips")
+    checkEqual(unlocatedOnly.issueCount, 4, "unlocated-only issue count")
+    checkEqual(unlocatedOnly.hasLocatedIssues, false, "unlocated-only has no located issues")
+    checkEqual(unlocatedOnly.isComplete, false, "unlocated-only scan is incomplete")
+    check(unlocatedOnly.samples.isEmpty, "unlocated-only has no sample paths")
+
+    let mismatchBuilder = SyntheticTreeBuilder(path: "/tmp/disklens-coverage-mismatch")
+    mismatchBuilder.addDirectory("Blocked", errorCode: UInt32(EACCES))
+    let locatedMoreThanSkipped = ScanCoverage.analyze(mismatchBuilder.result(), sampleLimit: 5)
+    checkEqual(locatedMoreThanSkipped.locatedCount, 1, "located error counted even when engine skipped 0")
+    checkEqual(locatedMoreThanSkipped.unlocatedCount, 0, "unlocated never goes negative")
+    checkEqual(locatedMoreThanSkipped.issueCount, 1, "issue count uses the larger of located and skipped")
+
+    checkEqual(ScanCoverage.reason(for: UInt32(EACCES)), .permissionDenied, "EACCES reason")
+    checkEqual(ScanCoverage.reason(for: UInt32(EPERM)), .permissionDenied, "EPERM reason")
+    checkEqual(ScanCoverage.reason(for: UInt32(ENOENT)), .notFound, "ENOENT reason")
+    checkEqual(ScanCoverage.reason(for: UInt32(EIO)), .inputOutput, "EIO reason")
+    checkEqual(ScanCoverage.reason(for: UInt32(ENOMEM)), .outOfMemory, "ENOMEM reason")
+    checkEqual(ScanCoverage.reason(for: 123456), .other, "unknown errno reason")
 }
 
 // MARK: - Cleanup advisor

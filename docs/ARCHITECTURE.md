@@ -18,6 +18,8 @@ Sources/
 │   ├── ScanResult.swift          lookup table, queries, removal bookkeeping
 │   ├── CleanupAdvisor.swift      path-whitelist cleanup rules over a ScanResult
 │   ├── FileInsights.swift        extension-based category statistics and modification-time filters
+│   ├── ScanSnapshot.swift        metadata-only snapshots, comparison and local snapshot store
+│   ├── ScanCoverage.swift        skipped / unreadable location summary from ScanResult
 │   ├── TreemapLayout.swift       squarified nested treemap layout
 │   ├── SunburstLayout.swift      annular sunburst layout
 │   └── Formatting.swift          byte / percentage / count / duration / date formatting
@@ -27,8 +29,9 @@ Sources/
     │   ├── AppModel.swift        observable state and actions
     │   ├── AppTypes.swift        value types (routes, volumes, quick locations, history, toasts)
     │   └── LaunchOptions.swift   DISKLENS_* automation options
-    └── UI/                       theme, components, sidebar, top bar, overview, scanning, cleanup,
-                                  insights, treemap, sunburst, list / large files, inspector, analyze view
+    └── UI/                       theme, components, sidebar, top bar, overview (+ coverage), scanning,
+                                  cleanup, insights, changes, treemap, sunburst, list / large files,
+                                  inspector, analyze view
 ```
 
 Dependency direction is strictly one-way:
@@ -274,6 +277,118 @@ files inside packages are included like in search and largest-files.
   `(dataVersion, filter)` for 5 minutes and recomputes if the clock moved
   backwards or the cache expired.
 
+### Scan snapshots (`ScanSnapshot.swift`)
+
+Snapshots are metadata-only summaries of a completed scan. Capturing,
+comparing, storing and clearing them never reads file contents, never touches
+the scanned filesystem and makes no network requests.
+
+**Model and capture**
+
+- `ScanSnapshot` (`Codable`, `Equatable`, `Identifiable`, `formatVersion = 1`)
+  stores the scan id, `createdAt` (the scan start time, matching
+  `ScanResult.createdAt`), standardized `rootPath`, display name, allocated /
+  logical totals, file / directory / skipped counts, non-empty category
+  totals, directory summaries, largest-file summaries and two truncation
+  flags (`directoriesTruncated`, `filesTruncated`).
+- `ScanSnapshot.capture(from:createdAt:id:directoryMinimumSize:directoryLimit:largestFileLimit:)`
+  walks `result.nodes` once (skipping removed nodes):
+  - categories come from `FileTypeAnalyzer.statistics(for:limitPerCategory: 0)`
+    and keep the fixed `FileCategory` order (bytes + item count);
+  - every depth-1 directory is collected, plus nested directories whose
+    rolled-up allocated size is at least `directoryMinimumSize` (default
+    100,000 bytes). Depth-1 candidates are sorted largest first and kept up to
+    `directoryLimit`; remaining slots go to the largest nested candidates.
+    Defaults: 5,000 directories; 0 keeps none. The kept entries are sorted by
+    path and flagged truncated when any candidate was dropped;
+  - the largest live files come from `result.largestFiles(limit:)` (default
+    200, 0 keeps none), ranked by allocated size with the kit's existing heap
+    tie-breaks; `filesTruncated` is true whenever more non-empty live files
+    exist than were kept.
+- Keeping the directory cap at 5,000 bounds snapshot size and post-scan work:
+  on an Apple M2 a 5,000-directory snapshot is about 0.8 MB and encodes in
+  roughly 55 ms; loading three such files takes about 135 ms. Almost all
+  folder growth is still visible because depth-1 directories are always
+  covered and the largest nested directories dominate the folder delta cards.
+
+**Comparison (`SnapshotComparator`)**
+
+`SnapshotComparator.compare(previous:current:folderLimit:fileLimit:)` is pure
+value logic:
+
+- `totalDelta = current.totalAllocated - previous.totalAllocated` using
+  saturating 64-bit arithmetic (`Int64.min` / `Int64.max` on overflow), plus
+  file and directory count deltas and `isSameRoot` (standardized root paths
+  must match; the UI warns instead of showing unrelated deltas).
+- Category deltas include every category with bytes in either snapshot, sorted
+  by absolute delta descending then fixed category order.
+- Folder deltas union the directory lists by path; file deltas union the
+  largest-file lists by path. A path present on one side only gets `nil` for
+  the missing side and is flagged `isAdded` / `isRemoved` (for folders also
+  `isApproximate`), because it may be new, deleted, outside the scan root or
+  simply below the snapshot threshold / top-file cutoff. Zero deltas are
+  omitted. Increases and decreases are sorted by delta magnitude (ties by
+  path) and capped separately by `folderLimit` / `fileLimit` (standalone
+  default 8; the app requests 5 per direction).
+- `hasChanges` is true when totals, counts, categories, folders or files
+  differ. File deltas keep the current modification time when available and
+  fall back to the previous one.
+
+**Store (`SnapshotStore`)**
+
+- `SnapshotStore.defaultDirectoryURL()` resolves
+  `NSHomeDirectory()/Library/Application Support/DiskLens/Snapshots`, so
+  automation homes (`HOME` / `CFFIXED_USER_HOME`) keep their snapshots
+  isolated. The store takes an injectable `directoryURL` and `retentionLimit`
+  (default 3, minimum 1).
+- Each snapshot is one pretty-printed, key-sorted JSON file named
+  `snap-<fnv1a64(rootPath)>-<createdAt millis>-<short id>.json`. Timestamps
+  use a custom ISO-8601 strategy that writes fractional seconds (milliseconds)
+  so newest-first ordering survives a round trip even for back-to-back scans;
+  decoding also accepts timestamps without fractions. Slashes are not escaped.
+- `save(_:)` rejects unsupported format versions with
+  `SnapshotStoreError.unsupportedFormat`, writes atomically and prunes the
+  root. `snapshots(forRootPath:)` only reads files with that root's filename
+  prefix, decodes them, drops corrupt files, format-version mismatches and
+  entries whose decoded `rootPath` differs, and sorts by `createdAt`
+  descending then id. `delete(_:)` removes one snapshot file and
+  `deleteAll(forRootPath:)` removes every prefixed file for the root.
+- `prune(forRootPath:)` orders matching files by the millisecond timestamp and
+  tie-breaker embedded in their names and deletes everything beyond
+  `retentionLimit`; it never decodes snapshot bodies, so saving stays cheap on
+  a full-disk root. Snapshot files are internal artifacts; corruption or
+  foreign files with a matching prefix can therefore affect pruning counts
+  only in abnormal situations, and are still ignored when loading.
+- A snapshot file for the root being scanned is itself part of the scanned
+  tree (like any other application data under `~/Library`). The app documents
+  this rather than hiding app data from scans.
+
+### Scan coverage (`ScanCoverage.swift`)
+
+`ScanCoverage.analyze(_:sampleLimit:)` (default 20 samples) derives coverage
+from data already in `ScanResult`; it issues no filesystem calls:
+
+- `locatedCount` counts live nodes flagged with `FileNodeFlags.error`
+  (`hasReadError`); the engine marks a directory node with the `errno` when it
+  cannot be opened or listed. `skippedCount` is `result.skippedCount`, which
+  also includes entries the engine skipped before any node could be created
+  (per-entry errors, mounts, allocation failures).
+- `unlocatedCount = max(0, skippedCount - locatedCount)` and
+  `issueCount = max(skippedCount, locatedCount)` (`locatedCount +
+  unlocatedCount`), so overlapping engine skips and located error nodes are
+  never double counted. `isComplete` is true only when both are zero.
+- `ScanCoverageReason` classifies `errorCode` (an `errno` value stored as
+  `UInt32`): `EACCES` / `EPERM` → `.permissionDenied`, `ENOENT` → `.notFound`,
+  `EIO` → `.inputOutput`, `ENOMEM` → `.outOfMemory`, everything else →
+  `.other`. Counts per reason are exposed alongside the samples.
+- Samples are the error-marked nodes sorted by depth ascending then
+  relative path, capped at `sampleLimit`; each carries full path, relative
+  path, reason, raw error code and directory/file kind. `ScanCoverage.complete`
+  is the zero-issue value used before a scan exists.
+- The app caches one `ScanCoverage` per `dataVersion`; `finishScan` and
+  `finishRemoval` clear it so the overview banner and detail sheet follow
+  rescans and deletions.
+
 ### Layout engines
 
 **Treemap (`TreemapLayoutEngine`)**
@@ -335,9 +450,12 @@ per `(dataVersion, folderID)`.
 
 All formatting is locale-stable for tests: decimal byte units with 1000-based
 steps and trimmed zeros, adaptive percentage precision, grouped counts,
-Chinese duration strings, relative dates and `DateFormat.shortDate` (`M月d日`
-for dates in the current year, `yyyy-MM-dd` otherwise, using a fixed Gregorian
-calendar and injectable `now`).
+signed byte / count deltas (`SignedByteFormat` / `SignedCountFormat`),
+Chinese duration strings, relative dates, `DateFormat.shortDate` (`M月d日`
+for dates in the current year, `yyyy-MM-dd` otherwise) and
+`DateFormat.timestamp` (`今天 HH:mm`, `昨天 HH:mm`, `M月d日 HH:mm` within the
+current year, `yyyy年M月d日 HH:mm` otherwise), using a fixed Gregorian
+calendar and injectable `now`.
 
 ## App (`DiskLens`)
 
@@ -347,28 +465,46 @@ One `ObservableObject` owns everything user-visible:
 
 | Group | State |
 | --- | --- |
-| Navigation | `route` (`.overview` / `.analyze` / `.insights` / `.cleanup`), `viewMode`, `currentFolderID`, `selectedNodeID`, `searchText` |
+| Navigation | `route` (`.overview` / `.analyze` / `.insights` / `.changes` / `.cleanup`), `viewMode`, `currentFolderID`, `selectedNodeID`, `searchText` |
 | Insights | `insightsSection` (`.types` / `.time`, default `.types`), `insightsCategory: FileCategory?`, `insightsTimeFilter` (default `.recent30Days`) |
+| Snapshots | `snapshotsEnabled` (default `true`, persisted as `disklens.snapshots.enabled.v1`), `snapshotHistory: [ScanSnapshot]` (newest first for the current root), `currentSnapshot`, `snapshotComparison`, `isCurrentSnapshotSaved` |
 | Scanning | `isScanning`, `progress`, `scanningDisplayName`, `scanningRootPath`, `scanResult`, `dataVersion` |
 | System | `volumes`, `selectedVolumeID`, `quickLocations`, `sidebarLocations`, `history` |
 | Feedback | `toast`, `pendingDelete`, `isDropTargeted` |
 
 - `dataVersion` increments whenever the scan result changes (new scan or a
   removal). Derived caches — layout caches, `largestFiles(in:)`,
-  `searchResults`, `cachedCleanup`, `cachedTypeStatistics` and
-  `cachedTimeFilter` — key on it (the large-file cache also keys on the
-  folder id; the time-filter cache also keys on the filter and a 300 s
-  timestamp), so no view has to observe deep tree mutations.
+  `searchResults`, `cachedCleanup`, `cachedTypeStatistics`,
+  `cachedTimeFilter` and `cachedCoverage` — key on it (the large-file cache
+  also keys on the folder id; the time-filter cache also keys on the filter
+  and a 300 s timestamp), so no view has to observe deep tree mutations.
 - The cleanup cache stores the advisor's suggestions for the current
   `dataVersion`; `finishScan` and `finishRemoval` clear it, so the sidebar
   badge, CleanupView and totals recompute after every scan or deletion.
   `cleanupTotalSize` is the sum of the cached suggestions' `totalSize`.
-  Insight caches are cleared in the same two places, and
-  `fileTypeStatistics()` / `fileTimeFilterResult(_:)` recompute lazily, so
-  the insights sidebar badge (`N 类`), top-bar subtitle, category cards and
-  time-filter list all follow deletions automatically.
-- `selectVolume` returns from `.insights` or `.cleanup` to the overview just
-  like it does from `.analyze` when another volume is picked.
+  Insight and coverage caches are cleared in the same two places, and
+  `fileTypeStatistics()` / `fileTimeFilterResult(_:)` / `scanCoverage()`
+  recompute lazily, so the insights sidebar badge (`N 类`), top-bar subtitle,
+  category cards, time-filter list and overview coverage banner/sheet all
+  follow deletions automatically.
+- Snapshot workflow: `init` creates `SnapshotStore` at
+  `SnapshotStore.defaultDirectoryURL()` and reads `snapshotsEnabled` from
+  `UserDefaults` (default `true`). After a successful scan `finishScan` calls
+  `prepareSnapshots(for:)`: capture `currentSnapshot`, load existing snapshots
+  for the standardized root, then — when enabled — save the current snapshot
+  and merge it into `snapshotHistory` in memory (sorted newest first, capped
+  at the store's retention limit) without re-reading the files. When
+  auto-save is off, the scan stays unsaved in memory and is compared against
+  the newest stored snapshot. `refreshSnapshotComparison()` compares against
+  the newest stored snapshot whose id differs from the current one, requesting
+  5 folder and 5 file deltas per direction. `saveCurrentSnapshot()` records an
+  unsaved scan, `clearSnapshots()` deletes every stored snapshot for the root
+  while keeping the current scan in memory, and toggling `snapshotsEnabled`
+  from off to on immediately calls `saveCurrentSnapshot()` when the current
+  scan is not saved yet. Save failures surface as an error toast and leave the
+  in-memory scan usable.
+- `selectVolume` returns from `.insights`, `.changes` or `.cleanup` to the
+  overview just like it does from `.analyze` when another volume is picked.
 - `locate(_:)` resolves the node by id against the current result (rejecting
   removed/foreign nodes), delegates navigation to `openSearchResult` (which
   sets the breadcrumb parent folder and selection) and switches to the list
@@ -382,10 +518,15 @@ One `ObservableObject` owns everything user-visible:
   trimmed query)` because view bodies re-evaluate on hover, selection and
   resize; navigating to another folder re-scopes the active search.
 - `finishScan` routes to the analysis view on success unless the one-shot
-  `DISKLENS_ROUTE` override selects `.overview`, `.insights` or `.cleanup`;
-  on cancellation it returns to the route the user came from, keeping any
-  earlier result. `applyLaunchOverrides` applies the optional insight
-  section / category / time-filter launch state once.
+  `DISKLENS_ROUTE` override selects `.overview`, `.insights`, `.changes` or
+  `.cleanup`; on cancellation it returns to the route the user came from,
+  keeping any earlier result. `applyLaunchOverrides` applies the optional
+  insight section / category / time-filter launch state once.
+- Sidebar badges for `.insights` and `.cleanup` compute lazily from cached
+  queries; the `.changes` badge shows the signed total delta (or `有变化` when
+  other deltas are non-zero but the byte total ties), falling back to the
+  stored snapshot count. The top bar shows `基准 → 当前 · 变化 ±X` for
+  `.changes` and offers the same rescan button as other analysis pages.
 
 ### Delete flow
 
@@ -421,10 +562,32 @@ button is disabled for the scan root / mount points and goes through
   drop target, delete alert and menu notification handlers, and provides the
   derived `Theme` through the environment (dark / light / system).
 - `OverviewView` composes the hero card (capacity ring, legend, actions),
+  the coverage banner (`CoverageBanner`, shown whenever a scan result exists),
   quick-location grid, recent scans and insights. `AppModel.heroSlices(for:)`
   merges scanned top-level categories with the volume's used / free capacity;
   `CapacityRingView` normalizes arcs against `max(total, sum(slices))` so the
   ring always closes even if scan totals ever exceed the reported capacity.
+  `CoverageBanner` reads the cached `scanCoverage()`: a clean scan shows
+  `覆盖完整`; otherwise it shows the issue count, located reason parts and
+  unlocated count summary, and opens `CoverageDetailView` as a sheet with
+  metric tiles, an explanation of the estimate, per-reason distribution bars,
+  sample rows (copy full path with inline checkmark feedback) and a Full Disk
+  Access card that opens System Settings via
+  `x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`.
+- `ChangesView` owns the comparison page: a control row (shield note, meta
+  line with stored count / retention, `SnapshotToggleButton` bound to
+  `snapshotsEnabled`, manual save button or `本次已记录` pill, and clear
+  button with a destructive confirmation alert), then either the comparison
+  content or the first-snapshot state. Comparison content stacks a summary
+  card (signed total delta, baseline timestamp, before → after totals, file /
+  directory count deltas), an adaptive grid of category delta tiles, two
+  `SnapshotDiffCard`s (folder and largest-file increases / decreases, max 5
+  rows each direction with added / removed subtitles and explanatory tooltips),
+  a non-comparable warning fallback and footnotes that interpolate the
+  capture thresholds / caps from `ScanSnapshot` and the retention limit from
+  `SnapshotStore`. The first-snapshot state shows the current scan preview
+  (totals, counts, skipped count, category tiles) and a guidance message that
+  adapts to the toggle and saved state.
 - `ScanningView` shows live counters and the current path from `ScanProgress`.
 - `AnalyzeView` owns the breadcrumb / view switcher / search field row, the
   summary bar, the content card, the inspector, the search overlay and the
@@ -483,11 +646,13 @@ button is disabled for the scan root / mount points and goes through
 `DISKLENS_VIEW`, `DISKLENS_FOLDER`, `DISKLENS_FOCUS`, `DISKLENS_SEARCH`,
 `DISKLENS_ROUTE` and the optional `DISKLENS_INSIGHTS_SECTION`,
 `DISKLENS_INSIGHTS_CATEGORY` and `DISKLENS_INSIGHTS_FILTER` overrides once at
-launch. `DISKLENS_ROUTE` accepts `overview`, `analyze`, `insights` or
-`cleanup` and is stored as an optional `initialRoute`; the insights overrides
-are applied with the post-scan result overrides. Only autoscan starts work by
-itself; the other overrides are consumed exactly once after the first
-completed scan, so subsequent interactive scans are unaffected.
+launch. `DISKLENS_ROUTE` accepts `overview`, `analyze`, `insights`, `changes`
+or `cleanup` and is stored as an optional `initialRoute`; the insights
+overrides are applied with the post-scan result overrides. Only autoscan
+starts work by itself; the other overrides are consumed exactly once after
+the first completed scan, so subsequent interactive scans are unaffected.
+Snapshots saved through automation live under the home passed in `HOME` /
+`CFFIXED_USER_HOME` because the store resolves `NSHomeDirectory()`.
 See the README for the table of variables.
 
 ## Testing strategy
@@ -495,7 +660,7 @@ See the README for the table of variables.
 | Layer | Where | How it runs |
 | --- | --- | --- |
 | C engine + kit + layouts | `Tests/ManualTests/main.swift` | `./scripts/test_kit.sh` — compiles C, kit and harness with plain `swiftc`/`clang`; used locally and in CI |
-| Same behaviours for Xcode / SwiftPM users | `Tests/DiskLensKitTests/DiskLensKitTests.swift`, `CleanupAdvisorTests.swift`, `FileInsightsTests.swift` | `swift test` (full Xcode toolchain); also run in CI and the release workflow |
+| Same behaviours for Xcode / SwiftPM users | `Tests/DiskLensKitTests/DiskLensKitTests.swift`, `CleanupAdvisorTests.swift`, `FileInsightsTests.swift`, `ScanSnapshotTests.swift` | `swift test` (full Xcode toolchain); also run in CI and the release workflow |
 | Build & bundle | `scripts/build_app.sh` + CI | Ad-hoc sign, `codesign --verify --deep --strict`, bundle sanity checks |
 | UI & automation | `DISKLENS_*` variables | Launch with `--env`, capture window screenshots, verify visually / with accessibility actions |
 
@@ -513,9 +678,18 @@ size/removed nodes, ordering and shares, top-K limits and id tie-breaks,
 empty result), time filters (exact inclusive/strict boundaries for all five
 presets, large-file minimum, nil modifiedAt, directories/removed nodes,
 ranking/truncation and totals, recomputation after removal, real fixture
-scan), and task lifecycle (cancellation and non-blocking release). The XCTest
-target mirrors these checks, and the standalone harness adds optional
-`--bench` / `--bench-root /` flags for real-world benchmarks. CI runs
+scan), scan snapshots (capture scope, category order, depth-1 priority and
+nested threshold / cap, file limits and truncation flags, empty tree,
+comparison ordering / limits / added-removed flags / identical / cross-root /
+extreme delta clamping, store round trip, millisecond ordering, retention per
+root, prefix isolation, corrupt / future-format files, single and bulk
+deletion, signed formatting and timestamp formatting), scan coverage
+(classification of `EACCES`/`EPERM`/`ENOENT`/`EIO`/`ENOMEM`/unknown, located
+vs engine-only skips, `issueCount` formula, samples ordering / limit, clean
+and located-more-than-skipped cases), and task lifecycle (cancellation and
+non-blocking release). The XCTest target mirrors these checks (617 standalone
+checks in total), and the standalone harness adds optional `--bench` /
+`--bench-root /` flags for real-world benchmarks. CI runs
 `./scripts/test_kit.sh` followed by `swift test`, then builds and verifies the
 app bundle.
 
@@ -557,3 +731,17 @@ app bundle.
   category top-K and time-filter results compares size first, then the
   stable, locale-independent node id. This avoids localized-name comparison
   on every candidate while remaining deterministic across runs.
+- **Snapshots keep bounded metadata lists, not full trees**: storing every
+  directory and file path would make each snapshot tens of megabytes on a full
+  disk. Keeping all depth-1 directories, the largest nested directories at or
+  above 100 KB (cap 5,000) and the top 200 files captures the user-visible
+  growth at a fraction of the size and post-scan cost. Single-side entries are
+  labelled approximate because a missing entry may simply be below the
+  thresholds; total, category and count deltas still come from the full scan.
+- **Coverage is an estimate over existing scan data**: the engine's skipped
+  counter is the only complete count of skipped entries, while only
+  error-marked directory nodes carry paths and errno values.
+  `max(skippedCount, locatedCount)` avoids double counting when the two sets
+  overlap, at the cost of a small error when they only partially overlap; no
+  extra stat / retry pass is made, so scans stay fast and never try to bypass
+  system permissions.

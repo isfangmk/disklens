@@ -7,7 +7,7 @@ import Foundation
 /// Classification is purely name-based and only looks at metadata already
 /// captured by the scan: no file content is read and no filesystem calls are
 /// made.
-public enum FileCategory: String, CaseIterable, Equatable {
+public enum FileCategory: String, CaseIterable, Equatable, Codable {
     case images
     case video
     case audio

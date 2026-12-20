@@ -32,6 +32,7 @@ struct RootView: View {
         guard model.scanResult != nil else { return "overview" }
         switch model.route {
         case .analyze: return "analyze"
+        case .insights: return "insights"
         case .cleanup: return "cleanup"
         case .overview: return "overview"
         }
@@ -61,6 +62,8 @@ struct RootView: View {
                             ScanningView().transition(.opacity)
                         } else if contentKey == "analyze" {
                             AnalyzeView().transition(.opacity)
+                        } else if contentKey == "insights" {
+                            InsightsView().transition(.opacity)
                         } else if contentKey == "cleanup" {
                             CleanupView().transition(.opacity)
                         } else {

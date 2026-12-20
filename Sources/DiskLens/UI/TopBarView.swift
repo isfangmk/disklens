@@ -36,6 +36,9 @@ struct TopBarView: View {
         if model.route == .cleanup && model.scanResult != nil {
             return "清理建议"
         }
+        if model.route == .insights && model.scanResult != nil {
+            return "文件洞察"
+        }
         if model.route == .analyze && (model.isScanning || model.scanResult != nil) {
             return "空间分析"
         }
@@ -48,6 +51,13 @@ struct TopBarView: View {
         }
         if model.route == .cleanup, let result = model.scanResult {
             return "\(result.displayName) · 扫描范围 \(abbreviatedPath(result.rootURL.path)) · 预计可释放 \(ByteFormat.string(model.cleanupTotalSize))"
+        }
+        if model.route == .insights, let result = model.scanResult {
+            let stats = model.fileTypeStatistics()
+            if let top = stats.breakdowns.first {
+                return "\(result.displayName) · 已归类 \(CountFormat.string(stats.totalItems)) 项 · 最大类型 \(top.title) \(PercentageFormat.string(top.share))"
+            }
+            return "\(result.displayName) · 没有可归类的非空文件"
         }
         if model.route == .analyze, let result = model.scanResult {
             return "\(result.displayName) · 已分析 \(ByteFormat.string(result.totalAllocated)) · \(DateFormat.relative(result.createdAt))"
@@ -76,7 +86,7 @@ struct TopBarView: View {
                 model.cancelScan()
             }
             .help("取消当前扫描")
-        } else if (model.route == .analyze || model.route == .cleanup) && model.scanResult != nil {
+        } else if (model.route == .analyze || model.route == .insights || model.route == .cleanup) && model.scanResult != nil {
             ActionButton(title: "重新扫描", symbol: "arrow.clockwise", style: .primary, minWidth: 122) {
                 model.rescan()
             }
